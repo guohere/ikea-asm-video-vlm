@@ -48,10 +48,12 @@ def build_video_clip_prompts(id2name: dict[int, str]) -> tuple[str, str]:
     vocab_lines = "\n".join(f"  {k}: {v}" for k, v in sorted(id2name.items()))
     system_prompt = (
         "You are an expert industrial assembly video analyst. "
-        "Inspect the chronological sequence of frames from a furniture assembly workstation "
-        "and identify the primary atomic action occurring across the clip. "
+        "Inspect the chronological sequence of overhead frames from a tabletop mechanical assembly workstation "
+        "(a worker assembling or reworking parts of a toy vehicle) and identify the primary atomic action occurring across the clip. "
         "Respond ONLY with a single compact valid JSON object—no markdown fences, no extra prose."
     )
+    first_non_na_id = next((k for k in sorted(id2name.keys()) if k != 0), 0)
+    first_non_na_name = id2name[first_non_na_id]
     user_prompt = (
         "Classify the primary assembly action shown across these chronological frames.\n"
         "Allowed action_id vocabulary:\n"
@@ -61,7 +63,7 @@ def build_video_clip_prompts(id2name: dict[int, str]) -> tuple[str, str]:
         "- action_name: exact string name matching action_id\n"
         "- is_transition: boolean (true if the worker switches between two actions inside this clip)\n"
         "- reasoning: concise visual explanation (max 20 words)\n\n"
-        'Example format: {"action_id": 2, "action_name": "spin leg", "is_transition": false, "reasoning": "Worker rotates table leg clockwise into socket."}\n'
+        f'Example format: {{"action_id": {first_non_na_id}, "action_name": "{first_non_na_name}", "is_transition": false, "reasoning": "Worker aligns and fits component onto the vehicle assembly."}}\n'
         "Output ONLY raw JSON:"
     )
     return system_prompt, user_prompt

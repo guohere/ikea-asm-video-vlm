@@ -31,8 +31,8 @@ class BaseFrameExtractor(Protocol):
 
 def _action_text_prompt(action_name: str) -> str:
     if action_name.strip().lower() in {"na", "n/a", "background"}:
-        return "a person pausing or idle at a furniture assembly workstation with no active assembly motion"
-    return f"a person assembling IKEA furniture performing the action: {action_name}"
+        return "a person pausing or idle at a tabletop assembly workstation with no active assembly motion"
+    return f"overhead tabletop camera view of hands assembling a mechanical toy vehicle: {action_name}"
 
 
 class HFSigLIPFrameExtractor:

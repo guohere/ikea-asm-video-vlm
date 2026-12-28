@@ -8,8 +8,8 @@ data:
   camera_view: "dev3"            # dev3 (front/top primary), dev1/dev2 for cross-viewpoint test
   sample_fps: 2.0                # 2 Hz temporal stream (Almetra-style multi-Hz structured output)
   clip_seconds: 4.0              # 4s sliding window -> 8 frames per VLM clip
-  clip_stride_seconds: 2.0       # 2s stride between VLM clip windows
-  unseen_product: "Lack_TV_Bench"
+  clip_stride_seconds: 4.0       # Non-overlapping 4s clips (2x faster L4 VLM sweep, full coverage)
+  unseen_product: "toy_family_c"
   few_shot_k_grid: [0, 5, 10, 25]
 
 models:
@@ -38,7 +38,7 @@ hybrid:
   vlm_budget_grid: [0.0, 0.10, 0.25, 0.50, 1.0]
   fusion_alpha_vlm: 0.35         # Default fallback weight if val calibration is disabled
   fit_calibrator_on_val: true    # Fit VLM temperature T_vlm + optimal late-fusion alpha on val split
-  max_val_calibration_videos: 8  # Cap val videos used for VLM calibration on Colab L4
+  max_val_calibration_videos: 4  # Cap val videos used for VLM calibration on Colab L4
 
 lora:
   output_dir: "outputs/lora_adapter"
@@ -56,7 +56,7 @@ lora:
   gradient_accumulation_steps: 8
   warmup_ratio: 0.1
   weight_decay: 0.01
-  max_train_clips: 600
+  max_train_clips: 320
   occlusion_aug_prob: 0.25
   bf16: true
   gradient_checkpointing: true

@@ -312,13 +312,37 @@ def prepare_assembly101_hf(
         matched_items = matched_items[:max_videos]
 
     # Map official splits cleanly: if official `test` is empty among downloaded files,
-    # promote official `val` (disjoint subjects!) to `test`, and carve `val` by subject from `train`.
+    # promote official `val` (official held-out recordings!) to `test`, and carve a
+    # class-stratified `val` set (~22% of official `train`) so ALL 8 classes appear in `val`.
     has_official_test = any(item[5] == "test" for item in matched_items)
-    train_subjects = sorted({item[3] for item in matched_items if item[5] == "train"})
+    train_candidates = [item for item in matched_items if item[5] == "train"]
+    n_val_target = max(1, int(round(len(train_candidates) * 0.22))) if len(train_candidates) >= 4 else 1
+
+    # Pre-scan class presence per train video so `val` covers rare classes (e.g. class 6 detach/rework)
     rng = random.Random(seed)
-    rng.shuffle(train_subjects)
-    n_val_subjs = max(1, int(round(len(train_subjects) * 0.22))) if len(train_subjects) >= 3 else 1
-    carved_val_subjects = set(train_subjects[:n_val_subjs])
+    cand_with_classes: list[tuple[tuple[Path, str, str, str, str, str], set[int]]] = []
+    for item in train_candidates:
+        _, _, fl = parse_assembly101_label_file(item[0], action_map=action_map, sample_fps=sample_fps, margin_sec=2.0)
+        cand_with_classes.append((item, set(fl)))
+    rng.shuffle(cand_with_classes)
+
+    carved_val_seqs: set[str] = set()
+    covered_val_classes: set[int] = set()
+    # Greedy pass: pick videos that cover the most uncovered classes first (especially class 6)
+    while len(carved_val_seqs) < n_val_target and len(carved_val_seqs) < len(cand_with_classes):
+        best_item = None
+        best_gain = -1
+        for item, cset in cand_with_classes:
+            if item[2] in carved_val_seqs:
+                continue
+            gain = len(cset - covered_val_classes) + (2 if 6 in cset and 6 not in covered_val_classes else 0)
+            if gain > best_gain:
+                best_gain = gain
+                best_item = (item, cset)
+        if best_item is None:
+            break
+        carved_val_seqs.add(best_item[0][2])
+        covered_val_classes |= best_item[1]
 
     out_base = Path(processed_dir)
     frames_root = out_base / "assembly101_frames"
@@ -343,7 +367,7 @@ def prepare_assembly101_hf(
         else:
             if orig_split == "val":
                 final_split = "test"
-            elif subject_id in carved_val_subjects:
+            elif seq_id in carved_val_seqs:
                 final_split = "val"
             else:
                 final_split = "train"
