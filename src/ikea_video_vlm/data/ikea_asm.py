@@ -366,6 +366,7 @@ def prepare_official_ikea_asm(
     action_list_path = _find_first_existing(
         raw,
         [
+            "ANU_ikea_dataset/indexing_files/atomic_action_list.txt",
             "annotations/atomic_action_list.txt",
             "atomic_action_list.txt",
             "indexing_files/atomic_action_list.txt",
@@ -403,6 +404,7 @@ def prepare_official_ikea_asm(
     train_split_path = _find_first_existing(
         raw,
         [
+            "ANU_ikea_dataset/indexing_files/train_cross_env.txt",
             "indexing_files/train_cross_env.txt",
             "train_cross_env.txt",
             "annotations/train_cross_env.txt",
@@ -411,6 +413,7 @@ def prepare_official_ikea_asm(
     test_split_path = _find_first_existing(
         raw,
         [
+            "ANU_ikea_dataset/indexing_files/test_cross_env.txt",
             "indexing_files/test_cross_env.txt",
             "test_cross_env.txt",
             "annotations/test_cross_env.txt",
@@ -445,6 +448,8 @@ def prepare_official_ikea_asm(
         cand_video = _find_first_existing(
             raw,
             [
+                f"ANU_ikea_dataset/{scan_norm}/{camera_view}/scan_video.avi",
+                f"ANU_ikea_dataset/{scan_norm}/{camera_view}/scan_video.mp4",
                 f"{scan_norm}/{camera_view}/scan_video.avi",
                 f"{scan_norm}/{camera_view}/scan_video.mp4",
                 f"ANU_ikea_dataset_video/{scan_norm}/{camera_view}/scan_video.avi",
@@ -455,6 +460,7 @@ def prepare_official_ikea_asm(
         cand_frames = _find_first_existing(
             raw,
             [
+                f"ANU_ikea_dataset/{scan_norm}/{camera_view}/images",
                 f"{scan_norm}/{camera_view}/images",
                 f"ANU_ikea_dataset_video/{scan_norm}/{camera_view}/images",
                 f"frames/{scan_norm}/{camera_view}",
