@@ -50,6 +50,7 @@ def fit_val_calibrator(
     vlm_engine,
     id2name: dict[int, str],
     cfg,
+    probe_weights=None,
 ) -> HybridFusionCalibrator:
     """Fit VLM temperature T_vlm + logarithmic opinion pool weight alpha_vlm on val split."""
     sorted_ids = sorted(id2name.keys())
@@ -72,7 +73,9 @@ def fit_val_calibrator(
             pert_type="clean",
             seed=cfg.seed,
         )
-        cal_logits, _, _ = predict_tcn_sequence(causal_model, causal_scaler, feat.embeddings)
+        cal_logits, _, _ = predict_tcn_sequence(
+            causal_model, causal_scaler, feat.embeddings, probe_weights=probe_weights
+        )
         frames = load_video_frames(sample)
         windows = extract_clip_windows(
             sample,
@@ -122,9 +125,11 @@ def main() -> None:
     results_dir.mkdir(parents=True, exist_ok=True)
 
     causal_model, causal_scaler, causal_extra = load_tcn_checkpoint(results_dir / "causal_tcn.pt")
-    offline_model, offline_scaler, _ = load_tcn_checkpoint(results_dir / "offline_tcn.pt")
+    offline_model, offline_scaler, offline_extra = load_tcn_checkpoint(results_dir / "offline_tcn.pt")
     siglip_ms = float(causal_extra.get("siglip_ms_per_frame", 8.5))
     dinov2_id = causal_extra.get("dinov2_model_id")
+    probe_weights = causal_extra.get("probe_weights")
+    offline_probe_weights = offline_extra.get("probe_weights", probe_weights)
     if causal_extra.get("features_dir"):
         cfg.data.features_dir = str(causal_extra["features_dir"])
 
@@ -160,6 +165,7 @@ def main() -> None:
             vlm_engine=vlm_engine,
             id2name=id2name,
             cfg=cfg,
+            probe_weights=probe_weights,
         )
     else:
         calibrator = HybridFusionCalibrator(vlm_temperature=1.0, alpha_vlm=cfg.hybrid.fusion_alpha_vlm)
@@ -196,8 +202,12 @@ def main() -> None:
             pert_type="clean",
             seed=cfg.seed,
         )
-        cal_logits, _, tcn_ms = predict_tcn_sequence(causal_model, causal_scaler, feat.embeddings)
-        _, off_probs, _ = predict_tcn_sequence(offline_model, offline_scaler, feat.embeddings)
+        cal_logits, _, tcn_ms = predict_tcn_sequence(
+            causal_model, causal_scaler, feat.embeddings, probe_weights=probe_weights
+        )
+        _, off_probs, _ = predict_tcn_sequence(
+            offline_model, offline_scaler, feat.embeddings, probe_weights=offline_probe_weights
+        )
         frames = load_video_frames(sample)
         windows = extract_clip_windows(
             sample,

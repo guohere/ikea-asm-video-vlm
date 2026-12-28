@@ -10,6 +10,7 @@ import time
 from typing import Any, Sequence
 
 import numpy as np
+from sklearn.linear_model import LogisticRegression
 import torch
 import torch.nn.functional as F
 
@@ -58,17 +59,98 @@ def _compute_class_weights(
     return torch.tensor(weights, dtype=torch.float32, device=device)
 
 
+def fit_frame_probe_weights(
+    embeddings_list: Sequence[np.ndarray],
+    labels_list: Sequence[Sequence[int]],
+    num_classes: int,
+    C: float = 0.5,
+) -> dict[str, Any]:
+    """Fit L2-regularized multinomial frame probe and return pure-numpy weights."""
+    X = np.concatenate(embeddings_list, axis=0)
+    y = np.concatenate([np.asarray(seq, dtype=np.int64) for seq in labels_list], axis=0)
+    clf = LogisticRegression(C=C, max_iter=300)
+    clf.fit(X, y)
+    return {
+        "coef": clf.coef_.astype(np.float32),
+        "intercept": clf.intercept_.astype(np.float32),
+        "classes": clf.classes_.astype(np.int64),
+        "num_classes": int(num_classes),
+    }
+
+
+def apply_frame_probe_weights(
+    probe_weights: dict[str, Any],
+    embeddings: np.ndarray,
+) -> np.ndarray:
+    """Compute calibrated frame-wise class probabilities [T, C] strictly per frame (0 lookahead)."""
+    coef = np.asarray(probe_weights["coef"], dtype=np.float32)
+    intercept = np.asarray(probe_weights["intercept"], dtype=np.float32)
+    classes = np.asarray(probe_weights["classes"], dtype=np.int64)
+    num_classes = int(probe_weights["num_classes"])
+
+    logits = embeddings.astype(np.float32) @ coef.T + intercept[None, :]
+    if logits.shape[1] == 1 and len(classes) == 2:
+        p1 = 1.0 / (1.0 + np.exp(-np.clip(logits[:, 0], -30.0, 30.0)))
+        raw_probs = np.stack([1.0 - p1, p1], axis=-1)
+    else:
+        shifted = logits - np.max(logits, axis=-1, keepdims=True)
+        exps = np.exp(shifted)
+        raw_probs = exps / np.sum(exps, axis=-1, keepdims=True)
+
+    out = np.zeros((embeddings.shape[0], num_classes), dtype=np.float32)
+    for col, cls_idx in enumerate(classes):
+        if 0 <= int(cls_idx) < num_classes:
+            out[:, int(cls_idx)] = raw_probs[:, col]
+    return out
+
+
+def compute_oof_probe_probabilities(
+    train_embeddings: Sequence[np.ndarray],
+    train_idx_labels: Sequence[Sequence[int]],
+    num_classes: int,
+    n_folds: int = 5,
+    C: float = 0.5,
+) -> tuple[list[np.ndarray], dict[str, Any]]:
+    """Compute leak-free video-grouped out-of-fold frame probabilities + full-train probe weights."""
+    n_vids = len(train_embeddings)
+    k = min(n_folds, n_vids)
+    oof_probs: list[np.ndarray | None] = [None] * n_vids
+    if k >= 2:
+        for fold in range(k):
+            val_idx = [i for i in range(n_vids) if i % k == fold]
+            trn_idx = [i for i in range(n_vids) if i % k != fold]
+            w_f = fit_frame_probe_weights(
+                [train_embeddings[i] for i in trn_idx],
+                [train_idx_labels[i] for i in trn_idx],
+                num_classes=num_classes,
+                C=C,
+            )
+            for i in val_idx:
+                oof_probs[i] = apply_frame_probe_weights(w_f, train_embeddings[i])
+
+    full_weights = fit_frame_probe_weights(
+        train_embeddings, train_idx_labels, num_classes=num_classes, C=C
+    )
+    final_oof = [
+        p if p is not None else apply_frame_probe_weights(full_weights, train_embeddings[i])
+        for i, p in enumerate(oof_probs)
+    ]
+    return final_oof, full_weights
+
+
 def predict_tcn_sequence(
     model: MultiStageTCN,
     scaler: TemperatureScaler | None,
     embeddings: np.ndarray,
     device: str | torch.device | None = None,
+    probe_weights: dict[str, Any] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, float]:
     """Run inference on a single video embedding matrix [T, D] -> (cal_logits, probs, ms/frame)."""
     dev = torch.device(device or next(model.parameters()).device)
     model.eval()
-    x = torch.tensor(embeddings.T[None, :, :], dtype=torch.float32, device=dev)  # [1, D, T]
     t0 = time.perf_counter()
+    inp = apply_frame_probe_weights(probe_weights, embeddings) if probe_weights is not None else embeddings
+    x = torch.tensor(inp.T[None, :, :], dtype=torch.float32, device=dev)  # [1, D_in, T]
     with torch.no_grad():
         stage_outs = model(x)
         raw_logits = stage_outs[-1][0].T.cpu().numpy().astype(np.float32)  # [T, C]

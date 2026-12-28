@@ -2,7 +2,10 @@
 
 from .train_tcn import (
     TCNTrainResult,
+    apply_frame_probe_weights,
+    compute_oof_probe_probabilities,
     finetune_tcn_few_shot,
+    fit_frame_probe_weights,
     load_tcn_checkpoint,
     predict_tcn_sequence,
     save_tcn_checkpoint,

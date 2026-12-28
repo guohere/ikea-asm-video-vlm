@@ -34,7 +34,10 @@ from ikea_video_vlm.models.siglip_extractor import (
 )
 from ikea_video_vlm.models.video_vlm import MockVideoVLMEngine, QwenVideoVLMEngine
 from ikea_video_vlm.training.train_tcn import (
+    apply_frame_probe_weights,
+    compute_oof_probe_probabilities,
     finetune_tcn_few_shot,
+    fit_frame_probe_weights,
     load_tcn_checkpoint,
     predict_tcn_sequence,
     train_ms_tcn,
@@ -84,6 +87,7 @@ def main() -> None:
     causal_model, causal_scaler, causal_extra = load_tcn_checkpoint(results_dir / "causal_tcn.pt")
     siglip_ms = float(causal_extra.get("siglip_ms_per_frame", 8.5))
     dinov2_id = causal_extra.get("dinov2_model_id")
+    probe_weights = causal_extra.get("probe_weights")
     if causal_extra.get("features_dir"):
         cfg.data.features_dir = str(causal_extra["features_dir"])
 
@@ -155,7 +159,7 @@ def main() -> None:
                 seed=cfg.seed + v_idx,
             )
             cal_logits, probs, tcn_ms = predict_tcn_sequence(
-                causal_model, causal_scaler, feat.embeddings
+                causal_model, causal_scaler, feat.embeddings, probe_weights=probe_weights
             )
             tcn_preds.append([sorted_ids[int(i)] for i in np.argmax(probs, axis=-1)])
             tcn_probs.append(probs)
@@ -275,10 +279,18 @@ def main() -> None:
     b_val_vids = base_train_vids[:n_bval]
     b_trn_vids = base_train_vids[n_bval:]
 
+    b_trn_embs = _get_embs(b_trn_vids)
+    b_val_embs = _get_embs(b_val_vids)
+    b_trn_idx_lbls = [[id_to_idx[y] for y in s.frame_labels] for s in b_trn_vids]
+    oof_b_trn, base_probe_w = compute_oof_probe_probabilities(
+        b_trn_embs, b_trn_idx_lbls, num_classes=len(sorted_ids), n_folds=5, C=0.5
+    )
+    b_val_probs = [apply_frame_probe_weights(base_probe_w, e) for e in b_val_embs]
+
     base_tcn_res = train_ms_tcn(
-        train_embeddings=_get_embs(b_trn_vids),
+        train_embeddings=oof_b_trn,
         train_labels=[s.frame_labels for s in b_trn_vids],
-        val_embeddings=_get_embs(b_val_vids),
+        val_embeddings=b_val_probs,
         val_labels=[s.frame_labels for s in b_val_vids],
         id2name=id2name,
         cfg=cfg.tcn,
@@ -294,20 +306,34 @@ def main() -> None:
 
     for k in cfg.data.few_shot_k_grid:
         k_clips = fs_split["few_shot_clips"][int(k)]
-        # Build masked frame labels (-100 everywhere except frames inside the K labeled clips)
         masked_by_vid = {s.video_id: [-100] * s.num_frames for s in support_vids}
         vid_lookup = {s.video_id: s for s in support_vids}
+        extra_sup_embs: list[np.ndarray] = []
+        extra_sup_lbls: list[list[int]] = []
         for c in k_clips:
             vid = vid_lookup[c["video_id"]]
-            for t in range(c["start_frame"], min(c["end_frame"], vid.num_frames)):
+            s_idx = support_vids.index(vid)
+            e_frame = min(c["end_frame"], vid.num_frames)
+            for t in range(c["start_frame"], e_frame):
                 masked_by_vid[c["video_id"]][t] = id_to_idx[vid.frame_labels[t]]
+            extra_sup_embs.append(support_embs[s_idx][c["start_frame"] : e_frame])
+            extra_sup_lbls.append([id_to_idx[y] for y in vid.frame_labels[c["start_frame"] : e_frame]])
 
         if int(k) == 0:
+            cur_probe_w = base_probe_w
             adapted_model = base_tcn_res.model
         else:
+            # Adapt both the lightweight frame probe and the Causal TCN using ONLY the K labeled clips
+            cur_probe_w = fit_frame_probe_weights(
+                b_trn_embs + extra_sup_embs,
+                b_trn_idx_lbls + extra_sup_lbls,
+                num_classes=len(sorted_ids),
+                C=0.5,
+            )
+            sup_probs = [apply_frame_probe_weights(cur_probe_w, e) for e in support_embs]
             adapted_model = finetune_tcn_few_shot(
                 base_model=base_tcn_res.model,
-                support_embeddings=support_embs,
+                support_embeddings=sup_probs,
                 support_masked_labels=[masked_by_vid[s.video_id] for s in support_vids],
                 epochs=25,
                 lr=5e-4,
@@ -317,7 +343,9 @@ def main() -> None:
 
         u_preds, u_probs = [], []
         for emb in unseen_test_embs:
-            _, p, _ = predict_tcn_sequence(adapted_model, base_tcn_res.scaler, emb)
+            _, p, _ = predict_tcn_sequence(
+                adapted_model, base_tcn_res.scaler, emb, probe_weights=cur_probe_w
+            )
             u_probs.append(p)
             u_preds.append([sorted_ids[int(i)] for i in np.argmax(p, axis=-1)])
 

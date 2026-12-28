@@ -14,8 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from sklearn.linear_model import LogisticRegression
-
 from ikea_video_vlm.config import load_config
 from ikea_video_vlm.data.ikea_asm import load_action_vocab, load_splits
 from ikea_video_vlm.evaluation.temporal_metrics import evaluate_video_predictions
@@ -25,6 +23,8 @@ from ikea_video_vlm.models.siglip_extractor import (
     extract_or_load_video_features,
 )
 from ikea_video_vlm.training.train_tcn import (
+    apply_frame_probe_weights,
+    compute_oof_probe_probabilities,
     predict_tcn_sequence,
     save_tcn_checkpoint,
     train_ms_tcn,
@@ -130,42 +130,37 @@ def main() -> None:
         effective_fps=1000.0 / max(mean_siglip_ms, 1e-3),
     )
 
-    # 2b. Frame-wise Supervised Linear Probe (isolates static visual separability vs. temporal modeling)
-    X_tr = np.concatenate(feats_by_split["train"], axis=0)
-    y_tr = np.concatenate([np.asarray(seq, dtype=np.int64) for seq in train_labels], axis=0)
-    X_te = np.concatenate(feats_by_split["test"], axis=0)
-    lp_clf = LogisticRegression(C=0.5, max_iter=300)
-    lp_clf.fit(X_tr, y_tr)
-    lp_preds, lp_probs, pos = [], [], 0
-    num_classes = len(sorted_ids)
-    cls_to_col = {int(c): i for i, c in enumerate(lp_clf.classes_)}
-    for seq in test_labels:
-        n = len(seq)
-        raw_p = lp_clf.predict_proba(X_te[pos : pos + n])
-        full_p = np.zeros((n, num_classes), dtype=np.float32)
-        for col_idx, cid in enumerate(sorted_ids):
-            if cid in cls_to_col:
-                full_p[:, col_idx] = raw_p[:, cls_to_col[cid]]
-        lp_probs.append(full_p)
-        lp_preds.append([sorted_ids[int(i)] for i in np.argmax(full_p, axis=-1)])
-        pos += n
+    # 2b. Frame-wise Supervised Linear Probe + Leak-Free 5-Fold OOF Probabilities for TCN Refinement
+    id_to_idx = {cid: i for i, cid in enumerate(sorted_ids)}
+    train_idx_labels = [[id_to_idx[y] for y in seq] for seq in train_labels]
+    oof_train_probs, probe_weights = compute_oof_probe_probabilities(
+        feats_by_split["train"],
+        train_idx_labels,
+        num_classes=len(sorted_ids),
+        n_folds=5,
+        C=0.5,
+    )
+    val_probe_probs = [apply_frame_probe_weights(probe_weights, e) for e in feats_by_split["val"]]
+    test_probe_probs = [apply_frame_probe_weights(probe_weights, e) for e in feats_by_split["test"]]
+
+    lp_preds = [[sorted_ids[int(i)] for i in np.argmax(p, axis=-1)] for p in test_probe_probs]
     lp_rep = evaluate_video_predictions(
         "vision_linear_probe",
         test_labels,
         lp_preds,
-        lp_probs,
+        test_probe_probs,
         id2name,
         fps=cfg.data.sample_fps,
         na_id=na_id,
         effective_fps=1000.0 / max(mean_siglip_ms + 0.05, 1e-3),
     )
 
-    # 3. Causal MS-TCN-lite (Streaming Online — zero lookahead)
-    print(f"Training Causal MS-TCN-lite ({cfg.tcn.epochs} epochs)...")
+    # 3. Causal MS-TCN-lite on 8-channel OOF Probe Trajectories (Streaming Online — zero lookahead)
+    print(f"Training Causal OOF MS-TCN-lite ({cfg.tcn.epochs} epochs)...")
     causal_res = train_ms_tcn(
-        train_embeddings=feats_by_split["train"],
+        train_embeddings=oof_train_probs,
         train_labels=train_labels,
-        val_embeddings=feats_by_split["val"],
+        val_embeddings=val_probe_probs,
         val_labels=val_labels,
         id2name=id2name,
         cfg=cfg.tcn,
@@ -176,7 +171,9 @@ def main() -> None:
     )
     causal_preds, causal_probs, causal_tcn_ms = [], [], []
     for emb in feats_by_split["test"]:
-        _, p, ms = predict_tcn_sequence(causal_res.model, causal_res.scaler, emb)
+        _, p, ms = predict_tcn_sequence(
+            causal_res.model, causal_res.scaler, emb, probe_weights=probe_weights
+        )
         causal_probs.append(p)
         causal_preds.append([sorted_ids[int(i)] for i in np.argmax(p, axis=-1)])
         causal_tcn_ms.append(ms)
@@ -195,15 +192,16 @@ def main() -> None:
             "temperature": round(causal_res.temperature, 3),
             "siglip_ms_per_frame": round(mean_siglip_ms, 3),
             "tcn_ms_per_frame": round(float(np.mean(causal_tcn_ms)), 3),
+            "oof_probe_refined": True,
         },
     )
 
-    # 4. Offline Bidirectional MS-TCN-lite (Upper Bound)
-    print(f"Training Offline Bidirectional MS-TCN-lite ({cfg.tcn.epochs} epochs)...")
+    # 4. Offline Bidirectional MS-TCN-lite on OOF Probe Trajectories (Upper Bound)
+    print(f"Training Offline Bidirectional OOF MS-TCN-lite ({cfg.tcn.epochs} epochs)...")
     offline_res = train_ms_tcn(
-        train_embeddings=feats_by_split["train"],
+        train_embeddings=oof_train_probs,
         train_labels=train_labels,
-        val_embeddings=feats_by_split["val"],
+        val_embeddings=val_probe_probs,
         val_labels=val_labels,
         id2name=id2name,
         cfg=cfg.tcn,
@@ -214,7 +212,9 @@ def main() -> None:
     )
     offline_preds, offline_probs, offline_tcn_ms = [], [], []
     for emb in feats_by_split["test"]:
-        _, p, ms = predict_tcn_sequence(offline_res.model, offline_res.scaler, emb)
+        _, p, ms = predict_tcn_sequence(
+            offline_res.model, offline_res.scaler, emb, probe_weights=probe_weights
+        )
         offline_probs.append(p)
         offline_preds.append([sorted_ids[int(i)] for i in np.argmax(p, axis=-1)])
         offline_tcn_ms.append(ms)
@@ -231,6 +231,7 @@ def main() -> None:
         extra={
             "num_params": offline_res.num_params,
             "temperature": round(offline_res.temperature, 3),
+            "oof_probe_refined": True,
         },
     )
 
@@ -246,6 +247,7 @@ def main() -> None:
             "dual_encoder": bool(args.dual_encoder),
             "dinov2_model_id": dinov2_id,
             "features_dir": feat_cache_dir,
+            "probe_weights": probe_weights,
         },
     )
     save_tcn_checkpoint(
@@ -258,6 +260,7 @@ def main() -> None:
             "dual_encoder": bool(args.dual_encoder),
             "dinov2_model_id": dinov2_id,
             "features_dir": feat_cache_dir,
+            "probe_weights": probe_weights,
         },
     )
 
