@@ -1,0 +1,8 @@
+{
+  "vlm_temperature": 12.755,
+  "alpha_vlm": 0.11,
+  "val_nll_tcn": 1.69885,
+  "val_nll_vlm_raw": 6.93901,
+  "val_nll_vlm_cal": 2.03214,
+  "val_nll_fused": 1.69514
+}

@@ -1,0 +1,150 @@
+{
+  "backend": "hf",
+  "vlm_model_id": "Qwen/Qwen3-VL-4B-Instruct",
+  "vlm_mode": "zero_shot",
+  "calibrator": {
+    "vlm_temperature": 12.755,
+    "alpha_vlm": 0.11,
+    "val_nll_tcn": 1.69885,
+    "val_nll_vlm_raw": 6.93901,
+    "val_nll_vlm_cal": 2.03214,
+    "val_nll_fused": 1.69514
+  },
+  "num_test_videos": 5,
+  "vlm_schema_validity_pct": 100.0,
+  "offline_reference": {
+    "method": "offline_ms_tcn",
+    "num_videos": 5,
+    "num_frames": 2216,
+    "mof_acc": 25.23,
+    "frame_macro_f1": 13.63,
+    "edit_score": 26.0,
+    "f1_10": 29.41,
+    "f1_25": 15.69,
+    "f1_50": 7.84,
+    "boundary_mae_sec": 17.2,
+    "ece": 0.0882,
+    "effective_fps": 191.07,
+    "vlm_call_rate": 0.0,
+    "extra": {}
+  },
+  "vlm_only_reference": {
+    "method": "vlm_only_zero_shot",
+    "num_videos": 5,
+    "num_frames": 2216,
+    "mof_acc": 16.74,
+    "frame_macro_f1": 14.2,
+    "edit_score": 25.95,
+    "f1_10": 20.63,
+    "f1_25": 12.56,
+    "f1_50": 7.17,
+    "boundary_mae_sec": 6.174,
+    "ece": 0.0523,
+    "effective_fps": 2.56,
+    "vlm_call_rate": 1.0,
+    "extra": {
+      "vlm_mode": "zero_shot"
+    }
+  },
+  "pareto": [
+    {
+      "method": "hybrid_zero_shot_b000",
+      "num_videos": 5,
+      "num_frames": 2216,
+      "mof_acc": 17.6,
+      "frame_macro_f1": 5.77,
+      "edit_score": 17.34,
+      "f1_10": 10.62,
+      "f1_25": 7.08,
+      "f1_50": 5.31,
+      "boundary_mae_sec": 20.167,
+      "ece": 0.218,
+      "effective_fps": 197.86,
+      "vlm_call_rate": 0.0,
+      "extra": {
+        "budget": 0.0,
+        "vlm_mode": "zero_shot"
+      }
+    },
+    {
+      "method": "hybrid_zero_shot_b010",
+      "num_videos": 5,
+      "num_frames": 2216,
+      "mof_acc": 17.92,
+      "frame_macro_f1": 5.94,
+      "edit_score": 16.34,
+      "f1_10": 11.65,
+      "f1_25": 7.77,
+      "f1_50": 5.83,
+      "boundary_mae_sec": 18.208,
+      "ece": 0.2136,
+      "effective_fps": 22.45,
+      "vlm_call_rate": 0.1007,
+      "extra": {
+        "budget": 0.1,
+        "vlm_mode": "zero_shot"
+      }
+    },
+    {
+      "method": "hybrid_zero_shot_b025",
+      "num_videos": 5,
+      "num_frames": 2216,
+      "mof_acc": 17.92,
+      "frame_macro_f1": 5.94,
+      "edit_score": 16.34,
+      "f1_10": 11.65,
+      "f1_25": 7.77,
+      "f1_50": 5.83,
+      "boundary_mae_sec": 18.167,
+      "ece": 0.2107,
+      "effective_fps": 9.68,
+      "vlm_call_rate": 0.2518,
+      "extra": {
+        "budget": 0.25,
+        "vlm_mode": "zero_shot"
+      }
+    },
+    {
+      "method": "hybrid_zero_shot_b050",
+      "num_videos": 5,
+      "num_frames": 2216,
+      "mof_acc": 17.96,
+      "frame_macro_f1": 5.97,
+      "edit_score": 17.92,
+      "f1_10": 11.43,
+      "f1_25": 7.62,
+      "f1_50": 5.71,
+      "boundary_mae_sec": 18.167,
+      "ece": 0.2045,
+      "effective_fps": 5.0,
+      "vlm_call_rate": 0.5,
+      "extra": {
+        "budget": 0.5,
+        "vlm_mode": "zero_shot"
+      }
+    },
+    {
+      "method": "hybrid_zero_shot_b100",
+      "num_videos": 5,
+      "num_frames": 2216,
+      "mof_acc": 17.96,
+      "frame_macro_f1": 5.97,
+      "edit_score": 17.92,
+      "f1_10": 11.43,
+      "f1_25": 7.62,
+      "f1_50": 5.71,
+      "boundary_mae_sec": 18.167,
+      "ece": 0.1837,
+      "effective_fps": 2.53,
+      "vlm_call_rate": 1.0,
+      "extra": {
+        "budget": 1.0,
+        "vlm_mode": "zero_shot"
+      }
+    }
+  ],
+  "plots": {
+    "gantt": "outputs/plots/timeline_gantt.png",
+    "pareto": "outputs/plots/pareto_f1_vs_fps.png"
+  }
+}
