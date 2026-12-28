@@ -35,20 +35,35 @@ def _action_text_prompt(action_name: str) -> str:
     return f"overhead tabletop camera view of hands assembling a mechanical toy vehicle: {action_name}"
 
 
+def _center_crop_pil(im: Image.Image, frac: float = 0.75) -> Image.Image:
+    if frac >= 0.999:
+        return im
+    w, h = im.size
+    nw = max(32, int(round(w * frac)))
+    nh = max(32, int(round(h * frac)))
+    x0 = (w - nw) // 2
+    y0 = (h - nh) // 2
+    return im.crop((x0, y0, x0 + nw, y0 + nh))
+
+
 class HFSigLIPFrameExtractor:
-    """Real HuggingFace SigLIP 2 frame embedding + zero-shot action scorer."""
+    """Real HuggingFace SigLIP 2 frame encoder with optional DINOv2 workspace-crop dual encoder."""
 
     def __init__(
         self,
         model_id: str = "google/siglip2-base-patch16-224",
         device: str | None = None,
         batch_size: int = 32,
+        dinov2_model_id: str | None = None,
+        workspace_crop_frac: float = 0.75,
     ) -> None:
         import torch
-        from transformers import AutoModel, AutoProcessor
+        from transformers import AutoImageProcessor, AutoModel, AutoProcessor
 
         self._torch = torch
         self.model_id = model_id
+        self.dinov2_model_id = dinov2_model_id
+        self.workspace_crop_frac = float(workspace_crop_frac)
         self.batch_size = batch_size
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         dtype = torch.bfloat16 if self.device.startswith("cuda") else torch.float32
@@ -57,6 +72,15 @@ class HFSigLIPFrameExtractor:
         self.model = AutoModel.from_pretrained(model_id, dtype=dtype).to(self.device)
         self.model.eval()
         self.embed_dim = int(self.model.config.vision_config.hidden_size)
+
+        self.dino_processor = None
+        self.dino_model = None
+        if dinov2_model_id:
+            self.dino_processor = AutoImageProcessor.from_pretrained(dinov2_model_id)
+            self.dino_model = AutoModel.from_pretrained(dinov2_model_id, dtype=dtype).to(self.device)
+            self.dino_model.eval()
+            self.embed_dim += int(self.dino_model.config.hidden_size)
+
         self._text_cache_key: tuple[tuple[int, str], ...] | None = None
         self._text_embeds: Any = None
 
@@ -115,7 +139,18 @@ class HFSigLIPFrameExtractor:
                     img_feats = img_feats.pooler_output
                 img_feats = img_feats / img_feats.norm(dim=-1, keepdim=True).clamp(min=1e-6)
                 logits = (img_feats.float() @ text_embeds.float().T) * logit_scale + logit_bias
-                embs_list.append(img_feats.float().cpu().numpy())
+
+                if self.dino_model is not None and self.dino_processor is not None:
+                    crops = [_center_crop_pil(im, self.workspace_crop_frac) for im in batch]
+                    d_in = self.dino_processor(images=crops, return_tensors="pt").to(self.device)
+                    d_out = self.dino_model(**d_in)
+                    d_feats = d_out.last_hidden_state[:, 0, :]  # CLS token
+                    d_feats = d_feats / d_feats.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+                    combined = torch.cat([img_feats.float(), d_feats.float()], dim=-1)
+                    combined = combined / combined.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+                    embs_list.append(combined.cpu().numpy())
+                else:
+                    embs_list.append(img_feats.float().cpu().numpy())
                 logits_list.append(logits.cpu().numpy())
         if self.device.startswith("cuda"):
             torch.cuda.synchronize()

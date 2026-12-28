@@ -147,27 +147,33 @@ def train_ms_tcn(
     indices = list(range(len(train_embeddings)))
     t_start = time.perf_counter()
 
+    grad_accum = min(4, max(1, len(indices)))
     for epoch in range(1, cfg.epochs + 1):
         model.train()
         random.shuffle(indices)
         epoch_loss = 0.0
-        for idx in indices:
+        optimizer.zero_grad()
+        for step_i, idx in enumerate(indices, start=1):
             emb = train_embeddings[idx]
             lbl = train_idx_labels[idx]
             x = torch.tensor(emb.T[None, :, :], dtype=torch.float32, device=dev)
+            # Light feature dropout prevents memorizing static background channels on small video counts
+            x = F.dropout(x, p=0.20, training=True)
             y = torch.tensor(lbl, dtype=torch.long, device=dev).unsqueeze(0)  # [1, T]
 
-            optimizer.zero_grad()
             stage_outs = model(x)
             loss = x.new_tensor(0.0)
             for out in stage_outs:
                 ce = F.cross_entropy(out, y, weight=class_weights)
                 smooth = tmse_smoothing_loss(out)
                 loss = loss + ce + cfg.tmse_weight * smooth
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=2.0)
-            optimizer.step()
+            (loss / grad_accum).backward()
             epoch_loss += float(loss.item())
+
+            if step_i % grad_accum == 0 or step_i == len(indices):
+                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=2.0)
+                optimizer.step()
+                optimizer.zero_grad()
 
         scheduler.step()
         avg_loss = epoch_loss / max(1, len(indices))

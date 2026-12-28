@@ -42,8 +42,9 @@ class DilatedResidualLayer(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.causal:
-            # Strict left-only padding: kernel_size=3 with dilation d spans 2*d past steps
-            h = F.pad(x, (2 * self.dilation, 0))
+            # Strict left-only replicate padding: depends ONLY on t=0..t (zero future leakage),
+            # while avoiding zero-padding boundary artifacts on long sequences.
+            h = F.pad(x, (2 * self.dilation, 0), mode="replicate")
         else:
             h = x
         out = F.relu(self.conv_dilated(h))

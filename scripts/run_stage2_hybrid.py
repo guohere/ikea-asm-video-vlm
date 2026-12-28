@@ -124,9 +124,16 @@ def main() -> None:
     causal_model, causal_scaler, causal_extra = load_tcn_checkpoint(results_dir / "causal_tcn.pt")
     offline_model, offline_scaler, _ = load_tcn_checkpoint(results_dir / "offline_tcn.pt")
     siglip_ms = float(causal_extra.get("siglip_ms_per_frame", 8.5))
+    dinov2_id = causal_extra.get("dinov2_model_id")
+    if causal_extra.get("features_dir"):
+        cfg.data.features_dir = str(causal_extra["features_dir"])
 
     extractor = (
-        HFSigLIPFrameExtractor(model_id=cfg.models.siglip_model_id)
+        HFSigLIPFrameExtractor(
+            model_id=cfg.models.siglip_model_id,
+            dinov2_model_id=dinov2_id,
+            workspace_crop_frac=0.75,
+        )
         if args.backend == "hf"
         else MockSigLIPFrameExtractor()
     )
