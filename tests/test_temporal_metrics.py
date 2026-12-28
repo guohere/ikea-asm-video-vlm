@@ -12,6 +12,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
+from ikea_video_vlm.data.assembly101 import (
+    ASSEMBLY101_ID2NAME,
+    map_assembly101_action_to_canonical_id,
+    parse_assembly101_label_file,
+    parse_assembly101_sequence_metadata,
+)
 from ikea_video_vlm.evaluation.temporal_metrics import (
     compute_edit_score,
     compute_multiclass_ece,
@@ -97,6 +103,41 @@ class TestTemporalMetrics(unittest.TestCase):
         bad = '{"action_id": 99, "action_name": "unknown", "is_transition": "no", "reasoning": ""}'
         res_bad = parse_clip_action_json(bad, self.id2name)
         self.assertFalse(res_bad.valid)
+
+    def test_assembly101_taxonomy_and_30fps_parsing(self) -> None:
+        import tempfile
+
+        self.assertEqual(map_assembly101_action_to_canonical_id("attach wheel", "attach", "wheel"), 1)
+        self.assertEqual(map_assembly101_action_to_canonical_id("attach cabin", "attach", "cabin"), 2)
+        self.assertEqual(map_assembly101_action_to_canonical_id("attach bumper", "attach", "bumper"), 3)
+        self.assertEqual(map_assembly101_action_to_canonical_id("attach crane arm", "attach", "crane arm"), 4)
+        self.assertEqual(map_assembly101_action_to_canonical_id("screw chassis", "screw", "chassis"), 5)
+        self.assertEqual(map_assembly101_action_to_canonical_id("detach wheel", "detach", "wheel"), 6)
+        self.assertEqual(map_assembly101_action_to_canonical_id("inspect toy", "inspect", "toy"), 7)
+        self.assertEqual(len(ASSEMBLY101_ID2NAME), 8)
+
+        phase, seq_id, subj, fam = parse_assembly101_sequence_metadata(
+            "assembly_nusar-2021_action_both_9011-b06b_9011_user_id_2021-02-01_154253.txt"
+        )
+        self.assertEqual(phase, "assembly")
+        self.assertEqual(subj, "subj_9011")
+        self.assertEqual(fam, "toy_family_b")
+        self.assertTrue(seq_id.startswith("nusar-2021"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lbl = Path(tmp) / "sample.txt"
+            # 30fps frame 300..450 = 10s..15s (5s attach wheel), 450..600 = 15s..20s (5s screw chassis)
+            lbl.write_text("000000300\t000000450\tattach wheel\n000000450\t000000600\tscrew chassis\n", encoding="utf-8")
+            s_sec, e_sec, y = parse_assembly101_label_file(
+                lbl, action_map={"attach wheel": 1, "screw chassis": 5}, sample_fps=2.0, margin_sec=1.0
+            )
+            self.assertAlmostEqual(s_sec, 9.0)
+            self.assertAlmostEqual(e_sec, 21.0)
+            self.assertEqual(len(y), 24)
+            self.assertEqual(y[0], 0)   # leading margin NA
+            self.assertEqual(y[5], 1)   # inside attach wheel
+            self.assertEqual(y[15], 5)  # inside screw chassis
+            self.assertEqual(y[-1], 0)  # trailing margin NA
 
 
 if __name__ == "__main__":

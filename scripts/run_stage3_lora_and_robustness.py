@@ -50,6 +50,7 @@ def main() -> None:
     parser.add_argument("--backend", choices=["hf", "mock"], default="mock")
     parser.add_argument("--train-lora", action="store_true", help="Train Qwen2.5-VL LoRA (HF GPU only).")
     parser.add_argument("--max-rob-videos", type=int, default=6, help="Videos per perturbation stress test.")
+    parser.add_argument("--unseen-product", default=None, help="Override held-out unseen product for few-shot.")
     parser.add_argument("--tcn-epochs", type=int, default=None, help="Override few-shot base TCN epochs.")
     args = parser.parse_args()
 
@@ -229,9 +230,10 @@ def main() -> None:
     all_samples = splits["train"] + splits["val"] + splits["test"]
     fewshot_rows = []
     products_present = sorted({s.product for s in all_samples})
+    target_unseen = args.unseen_product or cfg.data.unseen_product
     unseen_prod = (
-        cfg.data.unseen_product
-        if cfg.data.unseen_product in products_present
+        target_unseen
+        if target_unseen in products_present
         else products_present[-1]
     )
 

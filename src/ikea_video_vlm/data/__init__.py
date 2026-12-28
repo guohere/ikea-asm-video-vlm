@@ -1,5 +1,14 @@
 """Data loaders and video perturbations for IKEA ASM Video-VLM Lab."""
 
+from .assembly101 import (
+    ASSEMBLY101_HF_REPO,
+    ASSEMBLY101_ID2NAME,
+    load_assembly101_action_map,
+    map_assembly101_action_to_canonical_id,
+    parse_assembly101_label_file,
+    parse_assembly101_sequence_metadata,
+    prepare_assembly101_hf,
+)
 from .ikea_asm import (
     ClipWindow,
     OFFICIAL_PRODUCTS,
@@ -18,6 +27,8 @@ from .ikea_asm import (
 )
 
 __all__ = [
+    "ASSEMBLY101_HF_REPO",
+    "ASSEMBLY101_ID2NAME",
     "ClipWindow",
     "OFFICIAL_PRODUCTS",
     "SYNTHETIC_ACTION_LIST",
@@ -26,9 +37,14 @@ __all__ = [
     "build_unseen_product_few_shot_splits",
     "extract_clip_windows",
     "load_action_vocab",
+    "load_assembly101_action_map",
     "load_manifest",
     "load_splits",
     "load_video_frames",
+    "map_assembly101_action_to_canonical_id",
+    "parse_assembly101_label_file",
+    "parse_assembly101_sequence_metadata",
+    "prepare_assembly101_hf",
     "prepare_official_ikea_asm",
     "save_action_vocab",
     "save_manifest",
