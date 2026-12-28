@@ -1,0 +1,327 @@
+"""Training, checkpointing, calibration, and few-shot adaptation for MS-TCN-lite."""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass, field
+from pathlib import Path
+import random
+import time
+from typing import Any, Sequence
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from ikea_video_vlm.config import TCNConfig
+from ikea_video_vlm.evaluation.temporal_metrics import evaluate_video_predictions
+from ikea_video_vlm.models.temporal_tcn import (
+    MultiStageTCN,
+    TemperatureScaler,
+    tmse_smoothing_loss,
+)
+
+
+@dataclass
+class TCNTrainResult:
+    model: MultiStageTCN
+    scaler: TemperatureScaler
+    best_epoch: int
+    best_val_f1_25: float
+    best_val_mof: float
+    temperature: float
+    num_params: int
+    train_time_sec: float
+    history: list[dict[str, float]] = field(default_factory=list)
+
+
+def _compute_class_weights(
+    label_seqs: Sequence[Sequence[int]],
+    num_classes: int,
+    device: torch.device,
+) -> torch.Tensor:
+    counts = np.zeros(num_classes, dtype=np.float64)
+    for seq in label_seqs:
+        for lbl in seq:
+            if 0 <= lbl < num_classes:
+                counts[lbl] += 1.0
+    # Smooth inverse-sqrt weighting prevents exploding weights on rare actions
+    total = max(1.0, float(np.sum(counts)))
+    weights = np.ones(num_classes, dtype=np.float32)
+    for c in range(num_classes):
+        if counts[c] > 0:
+            weights[c] = float(np.sqrt(total / (num_classes * counts[c])))
+        else:
+            weights[c] = 1.0
+    weights = np.clip(weights, 0.25, 4.0)
+    weights = weights / float(np.mean(weights))
+    return torch.tensor(weights, dtype=torch.float32, device=device)
+
+
+def predict_tcn_sequence(
+    model: MultiStageTCN,
+    scaler: TemperatureScaler | None,
+    embeddings: np.ndarray,
+    device: str | torch.device | None = None,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Run inference on a single video embedding matrix [T, D] -> (cal_logits, probs, ms/frame)."""
+    dev = torch.device(device or next(model.parameters()).device)
+    model.eval()
+    x = torch.tensor(embeddings.T[None, :, :], dtype=torch.float32, device=dev)  # [1, D, T]
+    t0 = time.perf_counter()
+    with torch.no_grad():
+        stage_outs = model(x)
+        raw_logits = stage_outs[-1][0].T.cpu().numpy().astype(np.float32)  # [T, C]
+    if dev.type == "cuda":
+        torch.cuda.synchronize()
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    ms_per_frame = elapsed_ms / max(1, embeddings.shape[0])
+
+    if scaler is not None:
+        cal_logits = scaler.scale_logits(raw_logits)
+        probs = scaler.predict_probs(raw_logits)
+    else:
+        cal_logits = raw_logits
+        shifted = cal_logits - np.max(cal_logits, axis=-1, keepdims=True)
+        exps = np.exp(shifted)
+        probs = (exps / np.sum(exps, axis=-1, keepdims=True)).astype(np.float32)
+    return cal_logits, probs, ms_per_frame
+
+
+def train_ms_tcn(
+    train_embeddings: Sequence[np.ndarray],
+    train_labels: Sequence[Sequence[int]],
+    val_embeddings: Sequence[np.ndarray],
+    val_labels: Sequence[Sequence[int]],
+    id2name: dict[int, str],
+    cfg: TCNConfig,
+    causal: bool = True,
+    fps: float = 2.0,
+    na_id: int = 0,
+    seed: int = 42,
+    device: str | None = None,
+) -> TCNTrainResult:
+    """Train Causal or Bidirectional MS-TCN-lite + post-hoc Temperature Scaling on val."""
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+    dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    sorted_ids = sorted(id2name.keys())
+    id_to_idx = {cid: i for i, cid in enumerate(sorted_ids)}
+    num_classes = len(sorted_ids)
+    in_dim = int(train_embeddings[0].shape[1])
+
+    model = MultiStageTCN(
+        in_dim=in_dim,
+        num_classes=num_classes,
+        num_stages=cfg.num_stages,
+        num_layers=cfg.num_layers,
+        hidden_dim=cfg.hidden_dim,
+        dropout=cfg.dropout,
+        causal=causal,
+    ).to(dev)
+
+    train_idx_labels = [[id_to_idx[int(y)] for y in seq] for seq in train_labels]
+    val_idx_labels = [[id_to_idx[int(y)] for y in seq] for seq in val_labels]
+
+    class_weights = (
+        _compute_class_weights(train_idx_labels, num_classes=num_classes, device=dev)
+        if cfg.class_weighted_ce
+        else None
+    )
+    optimizer = torch.optim.AdamW(
+        model.parameters(), lr=cfg.learning_rate, weight_decay=cfg.weight_decay
+    )
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, T_max=max(1, cfg.epochs), eta_min=cfg.learning_rate * 0.05
+    )
+
+    best_score = -1.0
+    best_state = copy.deepcopy(model.state_dict())
+    best_epoch = 0
+    best_val_f1_25 = 0.0
+    best_val_mof = 0.0
+    history: list[dict[str, float]] = []
+
+    indices = list(range(len(train_embeddings)))
+    t_start = time.perf_counter()
+
+    for epoch in range(1, cfg.epochs + 1):
+        model.train()
+        random.shuffle(indices)
+        epoch_loss = 0.0
+        for idx in indices:
+            emb = train_embeddings[idx]
+            lbl = train_idx_labels[idx]
+            x = torch.tensor(emb.T[None, :, :], dtype=torch.float32, device=dev)
+            y = torch.tensor(lbl, dtype=torch.long, device=dev).unsqueeze(0)  # [1, T]
+
+            optimizer.zero_grad()
+            stage_outs = model(x)
+            loss = x.new_tensor(0.0)
+            for out in stage_outs:
+                ce = F.cross_entropy(out, y, weight=class_weights)
+                smooth = tmse_smoothing_loss(out)
+                loss = loss + ce + cfg.tmse_weight * smooth
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=2.0)
+            optimizer.step()
+            epoch_loss += float(loss.item())
+
+        scheduler.step()
+        avg_loss = epoch_loss / max(1, len(indices))
+
+        # Evaluate on val split every epoch (fast: <50ms)
+        if val_embeddings:
+            pred_seqs: list[list[int]] = []
+            for v_emb in val_embeddings:
+                _, probs, _ = predict_tcn_sequence(model, None, v_emb, device=dev)
+                pred_seqs.append([sorted_ids[int(i)] for i in np.argmax(probs, axis=-1)])
+            rep = evaluate_video_predictions(
+                method="val_check",
+                gt_labels_per_video=val_labels,
+                pred_labels_per_video=pred_seqs,
+                pred_probs_per_video=None,
+                id2name=id2name,
+                fps=fps,
+                na_id=na_id,
+            )
+            score = 0.6 * rep.f1_25 + 0.4 * rep.mof_acc
+            history.append(
+                {
+                    "epoch": float(epoch),
+                    "train_loss": round(avg_loss, 4),
+                    "val_mof": rep.mof_acc,
+                    "val_f1_25": rep.f1_25,
+                    "val_edit": rep.edit_score,
+                }
+            )
+            if score >= best_score:
+                best_score = score
+                best_state = copy.deepcopy(model.state_dict())
+                best_epoch = epoch
+                best_val_f1_25 = rep.f1_25
+                best_val_mof = rep.mof_acc
+        else:
+            best_state = copy.deepcopy(model.state_dict())
+            best_epoch = epoch
+
+    train_time_sec = time.perf_counter() - t_start
+    model.load_state_dict(best_state)
+    model.eval()
+
+    # Fit post-hoc TemperatureScaler on val split
+    scaler = TemperatureScaler(temperature=1.0)
+    if val_embeddings:
+        val_raw_logits_list: list[np.ndarray] = []
+        val_y_list: list[np.ndarray] = []
+        for v_emb, v_lbl in zip(val_embeddings, val_idx_labels):
+            logits, _, _ = predict_tcn_sequence(model, None, v_emb, device=dev)
+            val_raw_logits_list.append(logits)
+            val_y_list.append(np.asarray(v_lbl, dtype=np.int64))
+        scaler.fit(
+            np.concatenate(val_raw_logits_list, axis=0),
+            np.concatenate(val_y_list, axis=0),
+        )
+
+    return TCNTrainResult(
+        model=model,
+        scaler=scaler,
+        best_epoch=best_epoch,
+        best_val_f1_25=best_val_f1_25,
+        best_val_mof=best_val_mof,
+        temperature=scaler.temperature,
+        num_params=model.count_parameters(),
+        train_time_sec=round(train_time_sec, 2),
+        history=history,
+    )
+
+
+def finetune_tcn_few_shot(
+    base_model: MultiStageTCN,
+    support_embeddings: Sequence[np.ndarray],
+    support_masked_labels: Sequence[Sequence[int]],
+    epochs: int = 25,
+    lr: float = 5e-4,
+    tmse_weight: float = 0.15,
+    seed: int = 42,
+) -> MultiStageTCN:
+    """Adapt a pretrained Causal MS-TCN-lite using ONLY K labeled clips (-100 masks unlabeled frames)."""
+    torch.manual_seed(seed)
+    adapted = copy.deepcopy(base_model)
+    dev = next(adapted.parameters()).device
+    adapted.train()
+    opt = torch.optim.AdamW(adapted.parameters(), lr=lr, weight_decay=1e-4)
+
+    has_supervision = any(any(y >= 0 for y in seq) for seq in support_masked_labels)
+    if not has_supervision:
+        adapted.eval()
+        return adapted
+
+    for _ in range(epochs):
+        for emb, masked_lbl in zip(support_embeddings, support_masked_labels):
+            if not any(y >= 0 for y in masked_lbl):
+                continue
+            x = torch.tensor(emb.T[None, :, :], dtype=torch.float32, device=dev)
+            y = torch.tensor(masked_lbl, dtype=torch.long, device=dev).unsqueeze(0)
+            opt.zero_grad()
+            stage_outs = adapted(x)
+            loss = x.new_tensor(0.0)
+            for out in stage_outs:
+                ce = F.cross_entropy(out, y, ignore_index=-100)
+                smooth = tmse_smoothing_loss(out)
+                loss = loss + ce + tmse_weight * smooth
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(adapted.parameters(), max_norm=2.0)
+            opt.step()
+
+    adapted.eval()
+    return adapted
+
+
+def save_tcn_checkpoint(
+    path: str | Path,
+    model: MultiStageTCN,
+    scaler: TemperatureScaler,
+    id2name: dict[int, str],
+    extra: dict[str, Any] | None = None,
+) -> Path:
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "state_dict": model.state_dict(),
+        "arch": {
+            "in_dim": model.in_dim,
+            "num_classes": model.num_classes,
+            "num_stages": model.num_stages,
+            "num_layers": model.num_layers,
+            "hidden_dim": model.hidden_dim,
+            "causal": model.causal,
+        },
+        "temperature": scaler.temperature,
+        "id2name": {str(k): v for k, v in id2name.items()},
+        "extra": extra or {},
+    }
+    torch.save(payload, out)
+    return out
+
+
+def load_tcn_checkpoint(
+    path: str | Path, device: str | None = None
+) -> tuple[MultiStageTCN, TemperatureScaler, dict[str, Any]]:
+    dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    ckpt = torch.load(path, map_location=dev, weights_only=False)
+    arch = ckpt["arch"]
+    model = MultiStageTCN(
+        in_dim=int(arch["in_dim"]),
+        num_classes=int(arch["num_classes"]),
+        num_stages=int(arch["num_stages"]),
+        num_layers=int(arch["num_layers"]),
+        hidden_dim=int(arch["hidden_dim"]),
+        causal=bool(arch["causal"]),
+    ).to(dev)
+    model.load_state_dict(ckpt["state_dict"])
+    model.eval()
+    scaler = TemperatureScaler(temperature=float(ckpt.get("temperature", 1.0)))
+    return model, scaler, dict(ckpt.get("extra", {}))

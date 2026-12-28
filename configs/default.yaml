@@ -1,0 +1,85 @@
+# Default configuration for IKEA ASM Streaming Video-VLM Lab
+seed: 42
+
+data:
+  raw_dir: "data/ikea_asm_raw"
+  processed_dir: "data/processed"
+  features_dir: "outputs/features"
+  camera_view: "dev3"            # dev3 (front/top primary), dev1/dev2 for cross-viewpoint test
+  sample_fps: 2.0                # 2 Hz temporal stream (Almetra-style multi-Hz structured output)
+  clip_seconds: 4.0              # 4s sliding window -> 8 frames per VLM clip
+  clip_stride_seconds: 2.0       # 2s stride between VLM clip windows
+  unseen_product: "Lack_TV_Bench"
+  few_shot_k_grid: [0, 5, 10, 25]
+
+models:
+  siglip_model_id: "google/siglip2-base-patch16-224"
+  vlm_model_id: "Qwen/Qwen3-VL-4B-Instruct"  # Apache 2.0, Interleaved MRoPE + video timestamps
+  dtype: "bfloat16"
+  image_min_pixels: 65536        # 64 * 32 * 32 per video frame (aligned to Qwen3-VL 32px patch stride)
+  image_max_pixels: 196608       # 192 * 32 * 32 per video frame (~1536 visual tokens / 8-frame clip)
+  max_new_tokens: 128
+  temperature: 0.0
+
+tcn:
+  # Lightweight MS-TCN-lite (<1M params) on cached SigLIP 2 frame embeddings
+  num_stages: 2
+  num_layers: 6                  # Dilations 1, 2, 4, 8, 16, 32 -> 63-frame (~31.5s) receptive field
+  hidden_dim: 96
+  dropout: 0.25
+  learning_rate: 1.0e-3
+  weight_decay: 1.0e-4
+  epochs: 40
+  tmse_weight: 0.15              # Temporal smoothing loss (reduces over-segmentation jitter)
+  class_weighted_ce: true
+
+hybrid:
+  # System-1 (Causal TCN) -> System-2 (Qwen3-VL-4B) entropy-gated escalation budgets
+  vlm_budget_grid: [0.0, 0.10, 0.25, 0.50, 1.0]
+  fusion_alpha_vlm: 0.35         # Default fallback weight if val calibration is disabled
+  fit_calibrator_on_val: true    # Fit VLM temperature T_vlm + optimal late-fusion alpha on val split
+  max_val_calibration_videos: 8  # Cap val videos used for VLM calibration on Colab L4
+
+lora:
+  output_dir: "outputs/lora_adapter"
+  r: 8
+  lora_alpha: 16
+  lora_dropout: 0.05
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+  learning_rate: 1.0e-4
+  num_train_epochs: 2
+  per_device_train_batch_size: 1
+  gradient_accumulation_steps: 8
+  warmup_ratio: 0.1
+  weight_decay: 0.01
+  max_train_clips: 600
+  occlusion_aug_prob: 0.25
+  bf16: true
+  gradient_checkpointing: true
+
+robustness:
+  perturbations:
+    - name: "clean"
+      type: "clean"
+      params: {}
+    - name: "center_occlusion"
+      type: "center_occlusion"
+      params:
+        box_frac: 0.30
+    - name: "low_light_blur"
+      type: "low_light_blur"
+      params:
+        brightness: 0.45
+        blur_radius: 1.6
+    - name: "frame_drop_30"
+      type: "frame_drop"
+      params:
+        drop_prob: 0.30
+
+outputs:
+  results_dir: "outputs/benchmark"
+  plots_dir: "outputs/plots"

@@ -1,0 +1,360 @@
+"""Stage 3: Multi-Frame LoRA Fine-Tuning, Factory-Floor Robustness, & Unseen-Product Few-Shot Lab."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+from ikea_video_vlm.config import load_config
+from ikea_video_vlm.data.ikea_asm import (
+    build_unseen_product_few_shot_splits,
+    load_action_vocab,
+    load_splits,
+    load_video_frames,
+)
+from ikea_video_vlm.data.video_perturbations import apply_video_perturbation
+from ikea_video_vlm.evaluation.plots import plot_robustness_and_fewshot
+from ikea_video_vlm.evaluation.temporal_metrics import evaluate_video_predictions
+from ikea_video_vlm.models.hybrid_gating import (
+    HybridFusionCalibrator,
+    run_hybrid_entropy_gating,
+)
+from ikea_video_vlm.models.siglip_extractor import (
+    HFSigLIPFrameExtractor,
+    MockSigLIPFrameExtractor,
+    extract_or_load_video_features,
+)
+from ikea_video_vlm.models.video_vlm import MockVideoVLMEngine, QwenVideoVLMEngine
+from ikea_video_vlm.training.train_tcn import (
+    finetune_tcn_few_shot,
+    load_tcn_checkpoint,
+    predict_tcn_sequence,
+    train_ms_tcn,
+)
+from ikea_video_vlm.training.train_video_lora import train_video_vlm_lora
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Stage 3: Video LoRA training, factory robustness ablations, & unseen-product few-shot."
+    )
+    parser.add_argument("--config", default="configs/default.yaml")
+    parser.add_argument("--backend", choices=["hf", "mock"], default="mock")
+    parser.add_argument("--train-lora", action="store_true", help="Train Qwen2.5-VL LoRA (HF GPU only).")
+    parser.add_argument("--max-rob-videos", type=int, default=6, help="Videos per perturbation stress test.")
+    parser.add_argument("--tcn-epochs", type=int, default=None, help="Override few-shot base TCN epochs.")
+    args = parser.parse_args()
+
+    cfg = load_config(args.config)
+    if args.tcn_epochs is not None:
+        cfg.tcn.epochs = int(args.tcn_epochs)
+
+    id2name, na_id = load_action_vocab(cfg.data.processed_dir)
+    splits = load_splits(cfg.data.processed_dir)
+    sorted_ids = sorted(id2name.keys())
+    id_to_idx = {cid: i for i, cid in enumerate(sorted_ids)}
+
+    results_dir = Path(cfg.outputs.results_dir)
+    plots_dir = Path(cfg.outputs.plots_dir)
+    results_dir.mkdir(parents=True, exist_ok=True)
+
+    lora_summary = None
+    if args.train_lora:
+        if args.backend != "hf":
+            print("Skipping real LoRA fine-tuning under --backend mock (using simulated LoRA engine).")
+        else:
+            print("Starting multi-frame Qwen2.5-VL LoRA fine-tuning...")
+            lora_summary = train_video_vlm_lora(
+                train_samples=splits["train"],
+                val_samples=splits["val"],
+                id2name=id2name,
+                cfg=cfg,
+            )
+            print(f"LoRA training finished: {json.dumps(lora_summary, indent=2)}")
+
+    causal_model, causal_scaler, causal_extra = load_tcn_checkpoint(results_dir / "causal_tcn.pt")
+    siglip_ms = float(causal_extra.get("siglip_ms_per_frame", 8.5))
+
+    extractor = (
+        HFSigLIPFrameExtractor(model_id=cfg.models.siglip_model_id)
+        if args.backend == "hf"
+        else MockSigLIPFrameExtractor()
+    )
+
+    if args.backend == "hf":
+        zs_vlm = QwenVideoVLMEngine(
+            model_id=cfg.models.vlm_model_id,
+            dtype=cfg.models.dtype,
+            image_min_pixels=cfg.models.image_min_pixels,
+            image_max_pixels=cfg.models.image_max_pixels,
+            max_new_tokens=cfg.models.max_new_tokens,
+        )
+        lora_dir = Path(cfg.lora.output_dir)
+        lora_vlm = (
+            QwenVideoVLMEngine(
+                model_id=cfg.models.vlm_model_id,
+                lora_adapter_dir=str(lora_dir),
+                dtype=cfg.models.dtype,
+                image_min_pixels=cfg.models.image_min_pixels,
+                image_max_pixels=cfg.models.image_max_pixels,
+                max_new_tokens=cfg.models.max_new_tokens,
+                merge_lora=True,
+            )
+            if lora_dir.exists()
+            else None
+        )
+    else:
+        zs_vlm = MockVideoVLMEngine(mode="zero_shot", seed=cfg.seed)
+        lora_vlm = MockVideoVLMEngine(mode="lora", seed=cfg.seed)
+
+    def _load_or_default_calibrator(mode: str) -> HybridFusionCalibrator:
+        p = results_dir / f"hybrid_calibrator_{mode}.json"
+        if p.exists():
+            return HybridFusionCalibrator.from_dict(json.loads(p.read_text(encoding="utf-8")))
+        return HybridFusionCalibrator(vlm_temperature=1.5, alpha_vlm=cfg.hybrid.fusion_alpha_vlm)
+
+    zs_cal = _load_or_default_calibrator("zero_shot")
+    lora_cal = _load_or_default_calibrator("lora")
+
+    # --- Part A: Factory-Floor Video Perturbation Robustness ---
+    rob_videos = splits["test"][: max(1, min(args.max_rob_videos, len(splits["test"])))]
+    gt_rob = [v.frame_labels for v in rob_videos]
+    robustness_rows = []
+
+    print(f"\n=== Part A: Factory-Floor Perturbation Robustness ({len(rob_videos)} Test Videos) ===")
+    for p_spec in cfg.robustness.perturbations:
+        tcn_preds, tcn_probs = [], []
+        hyb_zs_preds, hyb_zs_probs, hyb_zs_fps = [], [], []
+        hyb_lora_preds, hyb_lora_probs, hyb_lora_fps = [], [], []
+
+        for v_idx, sample in enumerate(rob_videos):
+            feat = extract_or_load_video_features(
+                sample=sample,
+                extractor=extractor,
+                id2name=id2name,
+                cache_dir=cfg.data.features_dir,
+                pert_name=p_spec.name,
+                pert_type=p_spec.type,
+                pert_params=p_spec.params,
+                seed=cfg.seed + v_idx,
+            )
+            cal_logits, probs, tcn_ms = predict_tcn_sequence(
+                causal_model, causal_scaler, feat.embeddings
+            )
+            tcn_preds.append([sorted_ids[int(i)] for i in np.argmax(probs, axis=-1)])
+            tcn_probs.append(probs)
+
+            raw_frames = load_video_frames(sample)
+            pert_frames = apply_video_perturbation(
+                raw_frames, pert_type=p_spec.type, params=p_spec.params, seed=cfg.seed + v_idx
+            )
+
+            out_zs = run_hybrid_entropy_gating(
+                sample=sample,
+                frames=pert_frames,
+                tcn_calibrated_logits=cal_logits,
+                tcn_ms_per_frame=siglip_ms + tcn_ms,
+                vlm_engine=zs_vlm,
+                id2name=id2name,
+                vlm_budget=0.25,
+                fusion_alpha_vlm=cfg.hybrid.fusion_alpha_vlm,
+                clip_seconds=cfg.data.clip_seconds,
+                clip_stride_seconds=cfg.data.clip_stride_seconds,
+                calibrator=zs_cal,
+            )
+            hyb_zs_preds.append(out_zs.pred_labels)
+            hyb_zs_probs.append(out_zs.pred_probs)
+            hyb_zs_fps.append(out_zs.effective_fps)
+
+            if lora_vlm is not None:
+                out_lora = run_hybrid_entropy_gating(
+                    sample=sample,
+                    frames=pert_frames,
+                    tcn_calibrated_logits=cal_logits,
+                    tcn_ms_per_frame=siglip_ms + tcn_ms,
+                    vlm_engine=lora_vlm,
+                    id2name=id2name,
+                    vlm_budget=0.25,
+                    fusion_alpha_vlm=cfg.hybrid.fusion_alpha_vlm,
+                    clip_seconds=cfg.data.clip_seconds,
+                    clip_stride_seconds=cfg.data.clip_stride_seconds,
+                    calibrator=lora_cal,
+                )
+                hyb_lora_preds.append(out_lora.pred_labels)
+                hyb_lora_probs.append(out_lora.pred_probs)
+                hyb_lora_fps.append(out_lora.effective_fps)
+
+        eval_pairs = [
+            ("causal_ms_tcn", tcn_preds, tcn_probs, 1000.0 / max(siglip_ms + 0.2, 1e-3), 0.0),
+            ("hybrid_25_zs", hyb_zs_preds, hyb_zs_probs, float(np.mean(hyb_zs_fps)), 0.25),
+        ]
+        if lora_vlm is not None:
+            eval_pairs.append(
+                ("hybrid_25_lora", hyb_lora_preds, hyb_lora_probs, float(np.mean(hyb_lora_fps)), 0.25)
+            )
+
+        for m_name, m_preds, m_probs, m_fps, m_rate in eval_pairs:
+            rep = evaluate_video_predictions(
+                method=m_name,
+                gt_labels_per_video=gt_rob,
+                pred_labels_per_video=m_preds,
+                pred_probs_per_video=m_probs,
+                id2name=id2name,
+                fps=cfg.data.sample_fps,
+                na_id=na_id,
+                effective_fps=m_fps,
+                vlm_call_rate=m_rate,
+            )
+            row = rep.to_dict()
+            row["perturbation"] = p_spec.name
+            robustness_rows.append(row)
+
+    print("Method          | Perturbation     | MoF Acc | Edit | F1@25 |  ECE")
+    print("-" * 70)
+    for row in robustness_rows:
+        print(
+            f"{row['method']:15s} | {row['perturbation']:16s} | {row['mof_acc']:6.2f}% | "
+            f"{row['edit_score']:4.1f} | {row['f1_25']:5.1f} | {row['ece']:5.3f}"
+        )
+
+    # --- Part B: Unseen-Product (New Station) Few-Shot Adaptation ---
+    all_samples = splits["train"] + splits["val"] + splits["test"]
+    fewshot_rows = []
+    products_present = sorted({s.product for s in all_samples})
+    unseen_prod = (
+        cfg.data.unseen_product
+        if cfg.data.unseen_product in products_present
+        else products_present[-1]
+    )
+
+    print(f"\n=== Part B: Unseen-Product Few-Shot Adaptation (Held-Out: {unseen_prod}) ===")
+    fs_split = build_unseen_product_few_shot_splits(
+        all_samples=all_samples,
+        unseen_product=unseen_prod,
+        k_shots_grid=cfg.data.few_shot_k_grid,
+        seed=cfg.seed,
+    )
+
+    def _get_embs(vlist):
+        return [
+            extract_or_load_video_features(
+                sample=s,
+                extractor=extractor,
+                id2name=id2name,
+                cache_dir=cfg.data.features_dir,
+                pert_name="clean",
+                pert_type="clean",
+                seed=cfg.seed,
+            ).embeddings
+            for s in vlist
+        ]
+
+    base_train_vids = fs_split["base_train_videos"]
+    support_vids = fs_split["support_videos"]
+    unseen_test_vids = fs_split["unseen_test_videos"]
+
+    # Hold out 20% of base_train_vids as internal val for the base (zero-shot unseen product) TCN
+    n_bval = max(1, len(base_train_vids) // 5)
+    b_val_vids = base_train_vids[:n_bval]
+    b_trn_vids = base_train_vids[n_bval:]
+
+    base_tcn_res = train_ms_tcn(
+        train_embeddings=_get_embs(b_trn_vids),
+        train_labels=[s.frame_labels for s in b_trn_vids],
+        val_embeddings=_get_embs(b_val_vids),
+        val_labels=[s.frame_labels for s in b_val_vids],
+        id2name=id2name,
+        cfg=cfg.tcn,
+        causal=True,
+        fps=cfg.data.sample_fps,
+        na_id=na_id,
+        seed=cfg.seed,
+    )
+
+    support_embs = _get_embs(support_vids)
+    unseen_test_embs = _get_embs(unseen_test_vids)
+    unseen_test_gt = [s.frame_labels for s in unseen_test_vids]
+
+    for k in cfg.data.few_shot_k_grid:
+        k_clips = fs_split["few_shot_clips"][int(k)]
+        # Build masked frame labels (-100 everywhere except frames inside the K labeled clips)
+        masked_by_vid = {s.video_id: [-100] * s.num_frames for s in support_vids}
+        vid_lookup = {s.video_id: s for s in support_vids}
+        for c in k_clips:
+            vid = vid_lookup[c["video_id"]]
+            for t in range(c["start_frame"], min(c["end_frame"], vid.num_frames)):
+                masked_by_vid[c["video_id"]][t] = id_to_idx[vid.frame_labels[t]]
+
+        if int(k) == 0:
+            adapted_model = base_tcn_res.model
+        else:
+            adapted_model = finetune_tcn_few_shot(
+                base_model=base_tcn_res.model,
+                support_embeddings=support_embs,
+                support_masked_labels=[masked_by_vid[s.video_id] for s in support_vids],
+                epochs=25,
+                lr=5e-4,
+                tmse_weight=cfg.tcn.tmse_weight,
+                seed=cfg.seed,
+            )
+
+        u_preds, u_probs = [], []
+        for emb in unseen_test_embs:
+            _, p, _ = predict_tcn_sequence(adapted_model, base_tcn_res.scaler, emb)
+            u_probs.append(p)
+            u_preds.append([sorted_ids[int(i)] for i in np.argmax(p, axis=-1)])
+
+        rep = evaluate_video_predictions(
+            method=f"causal_tcn_k{k}",
+            gt_labels_per_video=unseen_test_gt,
+            pred_labels_per_video=u_preds,
+            pred_probs_per_video=u_probs,
+            id2name=id2name,
+            fps=cfg.data.sample_fps,
+            na_id=na_id,
+            effective_fps=1000.0 / max(siglip_ms + 0.2, 1e-3),
+        )
+        row = rep.to_dict()
+        row["k_shots"] = int(k)
+        row["unseen_product"] = unseen_prod
+        row["actual_support_clips"] = len(k_clips)
+        fewshot_rows.append(row)
+
+    print("K-Shots | Clips Used | MoF Acc | Macro-F1 | Edit | F1@25")
+    print("-" * 58)
+    for row in fewshot_rows:
+        print(
+            f"  K={row['k_shots']:2d}  | {row['actual_support_clips']:10d} | "
+            f"{row['mof_acc']:6.2f}% |  {row['frame_macro_f1']:6.2f}% | "
+            f"{row['edit_score']:4.1f} | {row['f1_25']:5.1f}"
+        )
+
+    rob_plot = plot_robustness_and_fewshot(
+        robustness_rows=robustness_rows,
+        fewshot_rows=fewshot_rows,
+        output_path=plots_dir / "robustness_and_fewshot.png",
+    )
+
+    out_payload = {
+        "backend": args.backend,
+        "lora_summary": lora_summary,
+        "robustness": robustness_rows,
+        "few_shot": fewshot_rows,
+        "plot": str(rob_plot),
+    }
+    report_path = results_dir / "stage3_robustness_fewshot.json"
+    report_path.write_text(json.dumps(out_payload, indent=2), encoding="utf-8")
+    print(f"\nSaved Stage 3 report -> {report_path}")
+    print(f"Saved Stage 3 plot   -> {rob_plot}")
+
+
+if __name__ == "__main__":
+    main()
