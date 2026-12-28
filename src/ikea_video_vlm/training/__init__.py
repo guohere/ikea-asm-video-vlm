@@ -14,6 +14,7 @@ from .train_tcn import (
 from .train_video_lora import (
     ClipSFTExample,
     build_balanced_clip_sft_examples,
+    compute_decision_token_weights,
     train_video_vlm_lora,
 )
 

@@ -19,7 +19,11 @@ import numpy as np
 from PIL import Image
 
 from ikea_video_vlm.data.ikea_asm import _ACTION_VISUAL_SPEC
-from ikea_video_vlm.schemas import ClipActionRecord, parse_clip_action_json
+from ikea_video_vlm.schemas import (
+    ClipActionRecord,
+    collapse_frame_labels_to_segments,
+    parse_clip_action_json,
+)
 
 
 @dataclass
@@ -37,27 +41,65 @@ class ClipPrediction:
     logprob_debug: dict[str, Any] = field(default_factory=dict)
 
 
+def format_causal_history_summary(
+    past_frame_labels: list[int],
+    id2name: dict[int, str],
+    fps: float = 2.0,
+    max_segments: int = 6,
+) -> str:
+    """Compress strictly past frames [0, start_frame) into a compact causal step timeline.
+
+    Guarantees ZERO future lookahead: callers must pass ONLY `labels[:window.start_frame]`.
+    """
+    if not past_frame_labels:
+        return "None (start of assembly session)."
+    segs = collapse_frame_labels_to_segments(
+        past_frame_labels, id2name=id2name, fps=fps, ignore_class_ids=set()
+    )
+    recent = segs[-max_segments:]
+    parts = [
+        f"{s.start_sec:.1f}s-{s.end_sec:.1f}s: {s.action_name} (id={s.action_id})"
+        for s in recent
+    ]
+    elapsed = len(past_frame_labels) / max(fps, 1e-6)
+    return f"Elapsed {elapsed:.1f}s | Recent steps: " + " -> ".join(parts)
+
+
 class BaseVideoVLMEngine(Protocol):
     def predict_clip(
-        self, frames: list[Image.Image], id2name: dict[int, str]
+        self,
+        frames: list[Image.Image],
+        id2name: dict[int, str],
+        causal_history: str | None = None,
     ) -> ClipPrediction: ...
 
 
-def build_video_clip_prompts(id2name: dict[int, str]) -> tuple[str, str]:
+def build_video_clip_prompts(
+    id2name: dict[int, str],
+    causal_history: str | None = None,
+) -> tuple[str, str]:
     """Construct compact multi-frame assembly action prompts with `action_id` as FIRST key."""
     vocab_lines = "\n".join(f"  {k}: {v}" for k, v in sorted(id2name.items()))
     system_prompt = (
         "You are an expert industrial assembly video analyst. "
         "Inspect the chronological sequence of overhead frames from a tabletop mechanical assembly workstation "
         "(a worker assembling or reworking parts of a toy vehicle) and identify the primary atomic action occurring across the clip. "
+        "If prior causal workstation history is provided, use it as temporal context while trusting the current visual frames if an action changes or transitions. "
         "Respond ONLY with a single compact valid JSON object—no markdown fences, no extra prose."
     )
     first_non_na_id = next((k for k in sorted(id2name.keys()) if k != 0), 0)
     first_non_na_name = id2name[first_non_na_id]
+    history_block = (
+        f"\nPrior causal workstation history (strictly before this clip, may contain System-1 noise):\n"
+        f"  {causal_history}\n"
+        if causal_history is not None
+        else ""
+    )
     user_prompt = (
         "Classify the primary assembly action shown across these chronological frames.\n"
         "Allowed action_id vocabulary:\n"
-        f"{vocab_lines}\n\n"
+        f"{vocab_lines}\n"
+        f"{history_block}\n"
         "Return ONLY raw JSON with these exact keys in this exact order:\n"
         "- action_id: integer from the allowed vocabulary above (MUST BE FIRST KEY)\n"
         "- action_name: exact string name matching action_id\n"
@@ -189,10 +231,15 @@ class QwenVideoVLMEngine:
         }
 
     def predict_clip(
-        self, frames: list[Image.Image], id2name: dict[int, str]
+        self,
+        frames: list[Image.Image],
+        id2name: dict[int, str],
+        causal_history: str | None = None,
     ) -> ClipPrediction:
         torch = self._torch
-        system_prompt, user_prompt = build_video_clip_prompts(id2name)
+        system_prompt, user_prompt = build_video_clip_prompts(
+            id2name, causal_history=causal_history
+        )
         content: list[dict[str, Any]] = [{"type": "image", "image": im} for im in frames]
         content.append({"type": "text", "text": user_prompt})
         messages = [
@@ -281,7 +328,10 @@ class MockVideoVLMEngine:
         self.simulated_latency_ms = 1620.0 if mode == "zero_shot" else 1340.0
 
     def predict_clip(
-        self, frames: list[Image.Image], id2name: dict[int, str]
+        self,
+        frames: list[Image.Image],
+        id2name: dict[int, str],
+        causal_history: str | None = None,
     ) -> ClipPrediction:
         sorted_ids = sorted(id2name.keys())
         num_classes = len(sorted_ids)

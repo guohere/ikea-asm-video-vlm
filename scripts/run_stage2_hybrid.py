@@ -38,6 +38,7 @@ from ikea_video_vlm.models.video_vlm import (
     ClipPrediction,
     MockVideoVLMEngine,
     QwenVideoVLMEngine,
+    format_causal_history_summary,
 )
 from ikea_video_vlm.training.train_tcn import load_tcn_checkpoint, predict_tcn_sequence
 
@@ -51,6 +52,7 @@ def fit_val_calibrator(
     id2name: dict[int, str],
     cfg,
     probe_weights=None,
+    history_conditioning: bool = False,
 ) -> HybridFusionCalibrator:
     """Fit VLM temperature T_vlm + logarithmic opinion pool weight alpha_vlm on val split."""
     sorted_ids = sorted(id2name.keys())
@@ -73,9 +75,10 @@ def fit_val_calibrator(
             pert_type="clean",
             seed=cfg.seed,
         )
-        cal_logits, _, _ = predict_tcn_sequence(
+        cal_logits, cal_probs, _ = predict_tcn_sequence(
             causal_model, causal_scaler, feat.embeddings, probe_weights=probe_weights
         )
+        tcn_pred_labels = [sorted_ids[int(i)] for i in np.argmax(cal_probs, axis=-1)]
         frames = load_video_frames(sample)
         windows = extract_clip_windows(
             sample,
@@ -87,7 +90,19 @@ def fit_val_calibrator(
         v_cnt = np.zeros((sample.num_frames, 1), dtype=np.float32)
         for w in windows:
             clip_frames = [frames[min(i, len(frames) - 1)] for i in w.frame_indices]
-            p = vlm_engine.predict_clip(clip_frames, id2name=id2name)
+            causal_hist = (
+                format_causal_history_summary(
+                    past_frame_labels=tcn_pred_labels[: w.start_frame],
+                    id2name=id2name,
+                    fps=sample.fps,
+                    max_segments=6,
+                )
+                if history_conditioning
+                else None
+            )
+            p = vlm_engine.predict_clip(
+                clip_frames, id2name=id2name, causal_history=causal_hist
+            )
             v_sum[w.start_frame : w.end_frame] += p.class_logits[None, :]
             v_cnt[w.start_frame : w.end_frame] += 1.0
 
@@ -114,6 +129,12 @@ def main() -> None:
     parser.add_argument("--backend", choices=["hf", "mock"], default="mock")
     parser.add_argument("--vlm-mode", choices=["zero_shot", "lora"], default="zero_shot")
     parser.add_argument("--lora-dir", default=None, help="LoRA adapter dir when --vlm-mode lora.")
+    parser.add_argument(
+        "--history-conditioned",
+        action="store_true",
+        help="Inject strictly causal System-1 past action history into System-2 VLM prompt.",
+    )
+    parser.add_argument("--tag", default=None, help="Optional output tag (e.g. hw_lora) for report filenames.")
     parser.add_argument("--max-test-videos", type=int, default=None, help="Optional cap on test videos for L4 time budget.")
     args = parser.parse_args()
 
@@ -156,6 +177,7 @@ def main() -> None:
     else:
         vlm_engine = MockVideoVLMEngine(mode=args.vlm_mode, seed=cfg.seed)
 
+    run_tag = args.tag or (f"hw_{args.vlm_mode}" if args.history_conditioned else args.vlm_mode)
     if cfg.hybrid.fit_calibrator_on_val and splits["val"]:
         calibrator = fit_val_calibrator(
             val_videos=splits["val"],
@@ -166,11 +188,12 @@ def main() -> None:
             id2name=id2name,
             cfg=cfg,
             probe_weights=probe_weights,
+            history_conditioning=args.history_conditioned,
         )
     else:
         calibrator = HybridFusionCalibrator(vlm_temperature=1.0, alpha_vlm=cfg.hybrid.fusion_alpha_vlm)
 
-    cal_path = results_dir / f"hybrid_calibrator_{args.vlm_mode}.json"
+    cal_path = results_dir / f"hybrid_calibrator_{run_tag}.json"
     cal_path.write_text(json.dumps(calibrator.to_dict(), indent=2), encoding="utf-8")
     print(
         f"Calibrator saved -> {cal_path} | T_vlm={calibrator.vlm_temperature:.3f}, "
@@ -202,9 +225,11 @@ def main() -> None:
             pert_type="clean",
             seed=cfg.seed,
         )
-        cal_logits, _, tcn_ms = predict_tcn_sequence(
+        cal_logits, cal_probs, tcn_ms = predict_tcn_sequence(
             causal_model, causal_scaler, feat.embeddings, probe_weights=probe_weights
         )
+        sorted_ids = sorted(id2name.keys())
+        tcn_pred_labels = [sorted_ids[int(i)] for i in np.argmax(cal_probs, axis=-1)]
         _, off_probs, _ = predict_tcn_sequence(
             offline_model, offline_scaler, feat.embeddings, probe_weights=offline_probe_weights
         )
@@ -218,7 +243,19 @@ def main() -> None:
         vlm_preds: dict[int, ClipPrediction] = {}
         for w in windows:
             clip_frames = [frames[min(i, len(frames) - 1)] for i in w.frame_indices]
-            p = vlm_engine.predict_clip(clip_frames, id2name=id2name)
+            causal_hist = (
+                format_causal_history_summary(
+                    past_frame_labels=tcn_pred_labels[: w.start_frame],
+                    id2name=id2name,
+                    fps=sample.fps,
+                    max_segments=6,
+                )
+                if args.history_conditioned
+                else None
+            )
+            p = vlm_engine.predict_clip(
+                clip_frames, id2name=id2name, causal_history=causal_hist
+            )
             vlm_preds[w.window_idx] = p
             clips_total += 1
             if p.schema_valid:
@@ -365,7 +402,8 @@ def main() -> None:
     out_payload = {
         "backend": args.backend,
         "vlm_model_id": cfg.models.vlm_model_id,
-        "vlm_mode": args.vlm_mode,
+        "vlm_mode": run_tag,
+        "history_conditioned": bool(args.history_conditioned),
         "calibrator": calibrator.to_dict(),
         "num_test_videos": len(test_videos),
         "vlm_schema_validity_pct": round(100.0 * schema_valid_total / max(1, clips_total), 2),
@@ -374,7 +412,7 @@ def main() -> None:
         "pareto": pareto_reports,
         "plots": {"gantt": str(gantt_path), "pareto": str(pareto_path)},
     }
-    report_path = results_dir / f"stage2_hybrid_{args.vlm_mode}_report.json"
+    report_path = results_dir / f"stage2_hybrid_{run_tag}_report.json"
     report_path.write_text(json.dumps(out_payload, indent=2), encoding="utf-8")
     (results_dir / "stage2_hybrid_report.json").write_text(
         json.dumps(out_payload, indent=2), encoding="utf-8"

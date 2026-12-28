@@ -26,7 +26,15 @@ from ikea_video_vlm.models.temporal_tcn import (
     TemperatureScaler,
     tmse_smoothing_loss,
 )
-from ikea_video_vlm.models.video_vlm import MockVideoVLMEngine
+from ikea_video_vlm.models.video_vlm import (
+    MockVideoVLMEngine,
+    build_video_clip_prompts,
+    format_causal_history_summary,
+)
+from ikea_video_vlm.training.train_video_lora import (
+    build_balanced_clip_sft_examples,
+    compute_decision_token_weights,
+)
 
 
 class TestCausalTCNAndGating(unittest.TestCase):
@@ -157,6 +165,72 @@ class TestCausalTCNAndGating(unittest.TestCase):
         self.assertLess(stats["alpha_vlm"], 0.95)
         self.assertLessEqual(stats["val_nll_fused"], stats["val_nll_tcn"] + 1e-5)
         self.assertLessEqual(stats["val_nll_fused"], stats["val_nll_vlm_cal"] + 1e-5)
+
+    def test_causal_history_strictly_excludes_future_frames(self) -> None:
+        id2name = {0: "NA", 1: "attach wheel", 2: "screw part", 3: "inspect toy"}
+        # Frames 0..7 are attach wheel; frames 8..15 are inspect toy (future relative to start_frame=8)
+        sample = VideoSample(
+            video_id="v_hist",
+            product="toy_family_a",
+            environment="subj_1",
+            camera_view="C10095",
+            split="train",
+            fps=2.0,
+            frame_labels=[1] * 8 + [3] * 8,
+        )
+        # History strictly before frame 8 must contain ONLY 'attach wheel', NEVER 'inspect toy'
+        hist = format_causal_history_summary(sample.frame_labels[:8], id2name, fps=2.0)
+        self.assertIn("attach wheel", hist)
+        self.assertNotIn("inspect toy", hist)
+
+        # Prompt embeds causal history cleanly
+        _, user_p = build_video_clip_prompts(id2name, causal_history=hist)
+        self.assertIn("Prior causal workstation history", user_p)
+        self.assertIn("attach wheel", user_p)
+
+        # SFT example builder for window starting at 0 must say start of session (no future labels!)
+        examples = build_balanced_clip_sft_examples(
+            [sample], id2name, clip_seconds=4.0, stride_seconds=4.0, max_clips=4, history_conditioning=True
+        )
+        w0 = next(ex for ex in examples if ex.start_frame == 0)
+        self.assertIn("start of assembly session", w0.causal_history or "")
+        w1 = next(ex for ex in examples if ex.start_frame == 8)
+        self.assertIn("attach wheel", w1.causal_history or "")
+        self.assertNotIn("inspect toy", w1.causal_history or "")
+
+    def test_decision_token_weights_target_action_id_and_name(self) -> None:
+        tokens = [
+            "<prompt>",
+            '{"action_id":',
+            " 5",
+            ', "action_name":',
+            ' "screw',
+            ' part"',
+            ', "is_transition":',
+            " false",
+            ', "reasoning":',
+            ' "Worker twists screw."}',
+        ]
+
+        class _DummyTok:
+            def decode(self, ids):
+                return "".join(tokens[i] for i in ids)
+
+        ids = list(range(len(tokens)))
+        weights = compute_decision_token_weights(
+            input_ids=ids,
+            prompt_len=1,
+            tokenizer=_DummyTok(),
+            decision_weight=10.0,
+            action_name_weight=3.0,
+        )
+        self.assertEqual(weights[0], 0.0)   # prompt masked
+        self.assertEqual(weights[1], 1.0)   # key boilerplate
+        self.assertEqual(weights[2], 10.0)  # action_id digit token gets 10x!
+        self.assertEqual(weights[4], 3.0)   # action_name tokens get 3x!
+        self.assertEqual(weights[5], 3.0)
+        self.assertEqual(weights[7], 1.0)   # remaining JSON stays 1.0
+        self.assertEqual(weights[9], 1.0)
 
     def test_official_loader_refuses_missing_action_list(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

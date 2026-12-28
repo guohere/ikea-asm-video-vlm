@@ -25,7 +25,11 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from ikea_video_vlm.data.ikea_asm import ClipWindow, VideoSample, extract_clip_windows
-from ikea_video_vlm.models.video_vlm import BaseVideoVLMEngine, ClipPrediction
+from ikea_video_vlm.models.video_vlm import (
+    BaseVideoVLMEngine,
+    ClipPrediction,
+    format_causal_history_summary,
+)
 
 
 @dataclass
@@ -200,6 +204,7 @@ def run_hybrid_entropy_gating(
     precomputed_vlm_preds: dict[int, ClipPrediction] | None = None,
     calibrator: HybridFusionCalibrator | None = None,
     alpha_override: float | None = None,
+    history_conditioning: bool = False,
 ) -> HybridVideoOutput:
     """Execute calibrated entropy-gated escalation on one video and measure Effective Stream FPS.
 
@@ -236,6 +241,9 @@ def run_hybrid_entropy_gating(
     vlm_wall_ms = 0.0
     escalated_frames: list[int] = []
 
+    sorted_ids = sorted(id2name.keys())
+    tcn_pred_labels = [sorted_ids[int(i)] for i in np.argmax(tcn_probs, axis=-1)]
+
     for w in windows:
         if w.window_idx not in escalated_set:
             continue
@@ -243,7 +251,19 @@ def run_hybrid_entropy_gating(
             pred = precomputed_vlm_preds[w.window_idx]
         else:
             clip_frames = [frames[min(idx, len(frames) - 1)] for idx in w.frame_indices]
-            pred = vlm_engine.predict_clip(clip_frames, id2name=id2name)
+            causal_hist = (
+                format_causal_history_summary(
+                    past_frame_labels=tcn_pred_labels[: w.start_frame],
+                    id2name=id2name,
+                    fps=sample.fps,
+                    max_segments=6,
+                )
+                if history_conditioning
+                else None
+            )
+            pred = vlm_engine.predict_clip(
+                clip_frames, id2name=id2name, causal_history=causal_hist
+            )
         vlm_wall_ms += float(pred.latency_ms)
         vlm_logit_sum[w.start_frame : w.end_frame] += pred.class_logits.astype(np.float32)[None, :]
         vlm_logit_cnt[w.start_frame : w.end_frame] += 1.0

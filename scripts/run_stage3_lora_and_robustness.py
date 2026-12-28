@@ -51,7 +51,31 @@ def main() -> None:
     )
     parser.add_argument("--config", default="configs/default.yaml")
     parser.add_argument("--backend", choices=["hf", "mock"], default="mock")
-    parser.add_argument("--train-lora", action="store_true", help="Train Qwen2.5-VL LoRA (HF GPU only).")
+    parser.add_argument("--train-lora", action="store_true", help="Train Qwen3-VL LoRA (HF GPU only).")
+    parser.add_argument("--train-only", action="store_true", help="Stop right after LoRA training (skip robustness/few-shot).")
+    parser.add_argument("--lora-dir", default=None, help="Override LoRA adapter output/load directory.")
+    parser.add_argument(
+        "--history-conditioned",
+        action="store_true",
+        help="Train & evaluate VLM with strictly causal System-1 past action history.",
+    )
+    parser.add_argument(
+        "--decision-token-weight",
+        type=float,
+        default=1.0,
+        help="Loss multiplier on the `action_id` decision token (e.g. 10.0 to fix JSON template loss dilution).",
+    )
+    parser.add_argument(
+        "--action-name-token-weight",
+        type=float,
+        default=1.0,
+        help="Loss multiplier on `action_name` tokens (e.g. 3.0).",
+    )
+    parser.add_argument(
+        "--adapt-vision-projector",
+        action="store_true",
+        help="Include vision-language merger linear layers in LoRA target modules.",
+    )
     parser.add_argument("--max-rob-videos", type=int, default=6, help="Videos per perturbation stress test.")
     parser.add_argument("--unseen-product", default=None, help="Override held-out unseen product for few-shot.")
     parser.add_argument("--tcn-epochs", type=int, default=None, help="Override few-shot base TCN epochs.")
@@ -70,20 +94,6 @@ def main() -> None:
     plots_dir = Path(cfg.outputs.plots_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
 
-    lora_summary = None
-    if args.train_lora:
-        if args.backend != "hf":
-            print("Skipping real LoRA fine-tuning under --backend mock (using simulated LoRA engine).")
-        else:
-            print("Starting multi-frame Qwen2.5-VL LoRA fine-tuning...")
-            lora_summary = train_video_vlm_lora(
-                train_samples=splits["train"],
-                val_samples=splits["val"],
-                id2name=id2name,
-                cfg=cfg,
-            )
-            print(f"LoRA training finished: {json.dumps(lora_summary, indent=2)}")
-
     causal_model, causal_scaler, causal_extra = load_tcn_checkpoint(results_dir / "causal_tcn.pt")
     siglip_ms = float(causal_extra.get("siglip_ms_per_frame", 8.5))
     dinov2_id = causal_extra.get("dinov2_model_id")
@@ -101,6 +111,59 @@ def main() -> None:
         else MockSigLIPFrameExtractor()
     )
 
+    lora_out_dir = args.lora_dir or (
+        "outputs/lora_adapter_hw"
+        if (args.history_conditioned or args.decision_token_weight > 1.001)
+        else cfg.lora.output_dir
+    )
+
+    lora_summary = None
+    if args.train_lora:
+        if args.backend != "hf":
+            print("Skipping real LoRA fine-tuning under --backend mock (using simulated LoRA engine).")
+        else:
+            sys1_preds_by_video: dict[str, list[int]] | None = None
+            if args.history_conditioned:
+                print("Computing strictly causal System-1 predictions on train/val for history-conditioned LoRA...")
+                sys1_preds_by_video = {}
+                for s in splits["train"] + splits["val"]:
+                    feat = extract_or_load_video_features(
+                        sample=s,
+                        extractor=extractor,
+                        id2name=id2name,
+                        cache_dir=cfg.data.features_dir,
+                        pert_name="clean",
+                        pert_type="clean",
+                        seed=cfg.seed,
+                    )
+                    _, pr, _ = predict_tcn_sequence(
+                        causal_model, causal_scaler, feat.embeddings, probe_weights=probe_weights
+                    )
+                    sys1_preds_by_video[s.video_id] = [
+                        sorted_ids[int(i)] for i in np.argmax(pr, axis=-1)
+                    ]
+
+            print(
+                f"Starting multi-frame Qwen3-VL LoRA fine-tuning -> {lora_out_dir} "
+                f"(history={args.history_conditioned}, decision_w={args.decision_token_weight}, "
+                f"adapt_projector={args.adapt_vision_projector})..."
+            )
+            lora_summary = train_video_vlm_lora(
+                train_samples=splits["train"],
+                val_samples=splits["val"],
+                id2name=id2name,
+                cfg=cfg,
+                history_conditioning=args.history_conditioned,
+                decision_token_weight=args.decision_token_weight,
+                action_name_token_weight=args.action_name_token_weight,
+                adapt_vision_projector=args.adapt_vision_projector,
+                system1_preds_by_video=sys1_preds_by_video,
+                output_dir_override=lora_out_dir,
+            )
+            print(f"LoRA training finished: {json.dumps(lora_summary, indent=2)}")
+            if args.train_only:
+                return
+
     if args.backend == "hf":
         zs_vlm = QwenVideoVLMEngine(
             model_id=cfg.models.vlm_model_id,
@@ -109,7 +172,7 @@ def main() -> None:
             image_max_pixels=cfg.models.image_max_pixels,
             max_new_tokens=cfg.models.max_new_tokens,
         )
-        lora_dir = Path(cfg.lora.output_dir)
+        lora_dir = Path(lora_out_dir)
         lora_vlm = (
             QwenVideoVLMEngine(
                 model_id=cfg.models.vlm_model_id,
@@ -134,7 +197,7 @@ def main() -> None:
         return HybridFusionCalibrator(vlm_temperature=1.5, alpha_vlm=cfg.hybrid.fusion_alpha_vlm)
 
     zs_cal = _load_or_default_calibrator("zero_shot")
-    lora_cal = _load_or_default_calibrator("lora")
+    lora_cal = _load_or_default_calibrator("hw_lora" if args.history_conditioned else "lora")
 
     # --- Part A: Factory-Floor Video Perturbation Robustness ---
     rob_videos = splits["test"][: max(1, min(args.max_rob_videos, len(splits["test"])))]
@@ -199,6 +262,7 @@ def main() -> None:
                     clip_seconds=cfg.data.clip_seconds,
                     clip_stride_seconds=cfg.data.clip_stride_seconds,
                     calibrator=lora_cal,
+                    history_conditioning=args.history_conditioned,
                 )
                 hyb_lora_preds.append(out_lora.pred_labels)
                 hyb_lora_probs.append(out_lora.pred_probs)

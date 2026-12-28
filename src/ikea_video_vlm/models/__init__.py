@@ -25,6 +25,7 @@ from .video_vlm import (
     MockVideoVLMEngine,
     QwenVideoVLMEngine,
     build_video_clip_prompts,
+    format_causal_history_summary,
 )
 
 __all__ = [
@@ -43,6 +44,7 @@ __all__ = [
     "build_video_clip_prompts",
     "compute_normalized_entropy",
     "extract_or_load_video_features",
+    "format_causal_history_summary",
     "run_hybrid_entropy_gating",
     "score_window_uncertainty",
     "tmse_smoothing_loss",

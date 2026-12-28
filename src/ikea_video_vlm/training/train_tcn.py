@@ -235,7 +235,7 @@ def train_ms_tcn(
     indices = list(range(len(train_embeddings)))
     t_start = time.perf_counter()
 
-    grad_accum = min(4, max(1, len(indices)))
+    grad_accum = min(2, max(1, len(indices)))
     for epoch in range(1, cfg.epochs + 1):
         model.train()
         random.shuffle(indices)
@@ -282,7 +282,7 @@ def train_ms_tcn(
                 fps=fps,
                 na_id=na_id,
             )
-            score = 0.6 * rep.f1_25 + 0.4 * rep.mof_acc
+            score = 0.40 * rep.f1_25 + 0.30 * rep.frame_macro_f1 + 0.30 * rep.mof_acc
             history.append(
                 {
                     "epoch": float(epoch),
