@@ -37,9 +37,10 @@ def main() -> None:
     s3 = _read_json_if_exists(res_dir / "stage3_robustness_fewshot.json")
 
     lines: list[str] = [
-        "# IKEA ASM Streaming Video-VLM — Experimental Results",
+        "# Streaming Video-VLM Temporal Action Segmentation — Experimental Results",
         "",
-        f"- **Config:** `sample_fps={cfg.data.sample_fps} Hz`, `clip_seconds={cfg.data.clip_seconds}s` (8 frames/clip), `vlm={cfg.models.vlm_model_id}`, `vision={cfg.models.siglip_model_id}`",
+        f"- **Config:** `sample_fps={cfg.data.sample_fps} Hz`, `clip_seconds={cfg.data.clip_seconds}s` (8 frames/clip), `vlm={cfg.models.vlm_model_id}`, `vision={cfg.models.siglip_model_id}`"
+        + (" + `facebook/dinov2-base` (75% workspace crop)" if (s1 and s1.get("dual_encoder")) else ""),
         "",
     ]
 

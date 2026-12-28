@@ -64,12 +64,18 @@ def fit_frame_probe_weights(
     labels_list: Sequence[Sequence[int]],
     num_classes: int,
     C: float = 0.5,
+    sample_weights_list: Sequence[np.ndarray] | None = None,
 ) -> dict[str, Any]:
     """Fit L2-regularized multinomial frame probe and return pure-numpy weights."""
     X = np.concatenate(embeddings_list, axis=0)
     y = np.concatenate([np.asarray(seq, dtype=np.int64) for seq in labels_list], axis=0)
+    sw = (
+        np.concatenate(sample_weights_list, axis=0)
+        if sample_weights_list is not None
+        else None
+    )
     clf = LogisticRegression(C=C, max_iter=300)
-    clf.fit(X, y)
+    clf.fit(X, y, sample_weight=sw)
     return {
         "coef": clf.coef_.astype(np.float32),
         "intercept": clf.intercept_.astype(np.float32),
@@ -239,8 +245,9 @@ def train_ms_tcn(
             emb = train_embeddings[idx]
             lbl = train_idx_labels[idx]
             x = torch.tensor(emb.T[None, :, :], dtype=torch.float32, device=dev)
-            # Light feature dropout prevents memorizing static background channels on small video counts
-            x = F.dropout(x, p=0.20, training=True)
+            # Only apply input channel dropout on high-dim embeddings; NEVER erase low-dim class probability channels!
+            if in_dim > 32:
+                x = F.dropout(x, p=0.20, training=True)
             y = torch.tensor(lbl, dtype=torch.long, device=dev).unsqueeze(0)  # [1, T]
 
             stage_outs = model(x)
@@ -330,17 +337,20 @@ def finetune_tcn_few_shot(
     base_model: MultiStageTCN,
     support_embeddings: Sequence[np.ndarray],
     support_masked_labels: Sequence[Sequence[int]],
-    epochs: int = 25,
-    lr: float = 5e-4,
-    tmse_weight: float = 0.15,
+    epochs: int = 8,
+    lr: float = 1e-4,
+    tmse_weight: float = 0.35,
+    l2_anchor_weight: float = 0.05,
     seed: int = 42,
 ) -> MultiStageTCN:
-    """Adapt a pretrained Causal MS-TCN-lite using ONLY K labeled clips (-100 masks unlabeled frames)."""
+    """Gently adapt a pretrained Causal MS-TCN-lite on K clips with L2-SP anchor regularization
+    to prevent catastrophic forgetting on tiny K-shot support sets."""
     torch.manual_seed(seed)
     adapted = copy.deepcopy(base_model)
     dev = next(adapted.parameters()).device
+    base_params = [p.detach().clone() for p in base_model.parameters()]
     adapted.train()
-    opt = torch.optim.AdamW(adapted.parameters(), lr=lr, weight_decay=1e-4)
+    opt = torch.optim.AdamW(adapted.parameters(), lr=lr, weight_decay=1e-3)
 
     has_supervision = any(any(y >= 0 for y in seq) for seq in support_masked_labels)
     if not has_supervision:
@@ -360,8 +370,12 @@ def finetune_tcn_few_shot(
                 ce = F.cross_entropy(out, y, ignore_index=-100)
                 smooth = tmse_smoothing_loss(out)
                 loss = loss + ce + tmse_weight * smooth
+            # L2-SP anchor penalty keeps adapted weights close to pretrained base TCN
+            if l2_anchor_weight > 0.0:
+                anchor = sum((p - bp).pow(2).sum() for p, bp in zip(adapted.parameters(), base_params))
+                loss = loss + l2_anchor_weight * anchor
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(adapted.parameters(), max_norm=2.0)
+            torch.nn.utils.clip_grad_norm_(adapted.parameters(), max_norm=1.0)
             opt.step()
 
     adapted.eval()

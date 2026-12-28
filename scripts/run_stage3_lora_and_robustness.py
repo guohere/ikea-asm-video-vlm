@@ -323,21 +323,25 @@ def main() -> None:
             cur_probe_w = base_probe_w
             adapted_model = base_tcn_res.model
         else:
-            # Adapt both the lightweight frame probe and the Causal TCN using ONLY the K labeled clips
+            # Adapt frame probe with gentle upweighting on the K new-product clips + L2-SP anchored TCN update
+            base_sw = [np.ones(len(seq), dtype=np.float32) for seq in b_trn_idx_lbls]
+            sup_sw = [np.full(len(seq), 3.0, dtype=np.float32) for seq in extra_sup_lbls]
             cur_probe_w = fit_frame_probe_weights(
                 b_trn_embs + extra_sup_embs,
                 b_trn_idx_lbls + extra_sup_lbls,
                 num_classes=len(sorted_ids),
                 C=0.5,
+                sample_weights_list=base_sw + sup_sw,
             )
             sup_probs = [apply_frame_probe_weights(cur_probe_w, e) for e in support_embs]
             adapted_model = finetune_tcn_few_shot(
                 base_model=base_tcn_res.model,
                 support_embeddings=sup_probs,
                 support_masked_labels=[masked_by_vid[s.video_id] for s in support_vids],
-                epochs=25,
-                lr=5e-4,
+                epochs=6,
+                lr=1e-4,
                 tmse_weight=cfg.tcn.tmse_weight,
+                l2_anchor_weight=0.05,
                 seed=cfg.seed,
             )
 
