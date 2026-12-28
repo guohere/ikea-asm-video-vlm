@@ -1,6 +1,12 @@
 # Streaming Video-VLM Temporal Action Segmentation Lab
 
+[![Project Page](https://img.shields.io/badge/Project_Page-GitHub_Pages-2563eb?style=for-the-badge)](https://guohere.github.io/ikea-asm-video-vlm/)
+[![Open In Colab](https://img.shields.io/badge/Colab-NVIDIA_L4_Notebook-f9ab00?style=for-the-badge&logo=googlecolab)](https://github.com/guohere/ikea-asm-video-vlm/blob/main/notebooks/colab_l4_ikea_asm_lab.ipynb)
+[![Tests](https://img.shields.io/badge/Unit_Tests-16%2F16_Passing-059669?style=for-the-badge)](tests/)
+
 **Online Causal vs. Offline Temporal Action Segmentation, Calibrated Entropy-Gated System-1/System-2 `Qwen3-VL-4B-Instruct` Routing, Factory-Floor Robustness, and Unseen-Product Adaptation on Real Assembly101 Workstation Videos.**
+
+> 🌐 **Interactive Project Website:** **[guohere.github.io/ikea-asm-video-vlm](https://guohere.github.io/ikea-asm-video-vlm/)** (interactive VLM budget Pareto slider, real Assembly101 clip demos, and high-DPI timeline figures).
 
 This project studies a core applied-research problem in industrial video AI (e.g., live multi-Hz assembly-line monitoring):
 > **How do we convert continuous overhead assembly-station video into accurate, temporally smooth, low-latency structured action timelines — while quantifying the streaming causality tax, handling occlusions/lighting shifts/dropped frames, and adapting to unseen products?**
@@ -109,6 +115,28 @@ First, comparing **Zero-Shot vs. Merged `r=8` Multi-Frame LoRA** (`5.9M` trainab
 - **Unseen-Product Transfer (`toy_family_c` completely held out):** Adding **L2-SP anchor regularization** eliminated small-shot catastrophic forgetting (`K=0: 40.68% MoF / 31.00 Edit / 18.66 F1@25` → `K=5: 40.43% MoF / 19.13 F1@25`), demonstrating strong zero-shot cross-product transfer from frozen `SigLIP 2 + DINOv2` features while showing that 5–25 support clips alone do not surpass frozen zero-shot transfer without unfreezing the visual encoder.
 
 ![Robustness and Few-Shot Curves](outputs/plots/robustness_and_fewshot.png)
+
+---
+
+## Real Run Demos (`Qwen3-VL-4B-Instruct` Single-Pass JSON + Logprobs on Assembly101)
+
+Below are verbatim single-pass outputs captured on **Colab NVIDIA L4 (BF16)** from real Assembly101 test video `a101_nusar-2021_action_both_9011-c03f` (`8`-frame clips, `100.0%` schema validity, exact `action_id` token log-prob extraction at `matched_step = 5`):
+
+```json
+// Clip [0:8] (0.0s - 4.0s) | Latency: 3165.9 ms | logprob: json_action_id_token (step=5, tok='6')
+{"action_id": 6, "action_name": "detach or rework part", "is_transition": false, "reasoning": "Worker picks up and separates yellow plastic parts from the assembly."}
+
+// Clip [8:16] (4.0s - 8.0s) | Latency: 2978.9 ms | logprob: json_action_id_token (step=5, tok='7')
+{"action_id": 7, "action_name": "inspect or test toy", "is_transition": false, "reasoning": "Worker holds toy part, examining it closely without assembling or disassembling."}
+
+// Clip [12:20] (6.0s - 10.0s) | Latency: 2647.4 ms | logprob: json_action_id_token (step=5, tok='0')
+{"action_id": 0, "action_name": "NA", "is_transition": false, "reasoning": "Worker holds parts without assembling; no action performed across frames."}
+```
+
+*Render an annotated live video GIF + 2×2 storyboard directly on any test video via:*
+```bash
+python scripts/generate_visual_demo.py --backend hf --video-idx 0
+```
 
 ---
 

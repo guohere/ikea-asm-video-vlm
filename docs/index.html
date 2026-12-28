@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Streaming Video-VLM Temporal Action Segmentation Lab</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --surface: #f8fafc;
+      --surface-2: #f1f5f9;
+      --text: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --green: #059669;
+      --amber: #d97706;
+      --red: #dc2626;
+      --code-bg: #0f172a;
+      --code-text: #e2e8f0;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      color: var(--text);
+      background: var(--bg);
+      line-height: 1.65;
+    }
+    .container {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+    header.hero {
+      padding: 56px 0 36px;
+      text-align: center;
+      border-bottom: 1px solid var(--border);
+      background: linear-gradient(180deg, #f8fafc 0%, #ffffff 100%);
+    }
+    .pill-tag {
+      display: inline-block;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid #bfdbfe;
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      font-size: clamp(1.85rem, 3.8vw, 2.55rem);
+      line-height: 1.18;
+      margin: 0 auto 14px;
+      max-width: 820px;
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      color: var(--muted);
+      font-size: 1.05rem;
+      max-width: 760px;
+      margin: 0 auto 20px;
+    }
+    .author-line {
+      font-size: 0.96rem;
+      color: var(--text);
+      margin-bottom: 22px;
+    }
+    .author-line span { color: var(--muted); }
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 9px 16px;
+      border-radius: 999px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid var(--border);
+      color: var(--text);
+      background: #ffffff;
+      transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
+    }
+    .btn:hover {
+      transform: translateY(-1px);
+      border-color: var(--accent);
+      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.1);
+    }
+    .btn.primary {
+      background: var(--text);
+      color: #ffffff;
+      border-color: var(--text);
+    }
+    .btn.primary:hover { background: var(--accent); border-color: var(--accent); }
+
+    section {
+      padding: 40px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    section:last-of-type { border-bottom: none; }
+    h2 {
+      font-size: 1.45rem;
+      margin: 0 0 14px;
+      letter-spacing: -0.015em;
+    }
+    h3 {
+      font-size: 1.08rem;
+      margin: 22px 0 10px;
+      color: var(--text);
+    }
+    p { margin: 0 0 14px; color: #334155; }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      gap: 14px;
+      margin: 22px 0 8px;
+    }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .kpi .val {
+      font-size: 1.55rem;
+      font-weight: 800;
+      color: var(--text);
+      line-height: 1.2;
+    }
+    .kpi .lbl {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+    .kpi .delta {
+      display: inline-block;
+      margin-top: 6px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--green);
+      background: #ecfdf5;
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+
+    .arch-box {
+      background: var(--code-bg);
+      color: var(--code-text);
+      border-radius: 12px;
+      padding: 18px 20px;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.84rem;
+      line-height: 1.5;
+    }
+
+    /* Interactive Pareto Explorer */
+    .interactive-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 22px;
+      margin: 18px 0;
+    }
+    .slider-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .budget-badge {
+      font-weight: 800;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid #bfdbfe;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 0.92rem;
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    .slider-ticks {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-top: 4px;
+      margin-bottom: 16px;
+    }
+    .metric-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+      gap: 10px;
+    }
+    .metric-chip {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      text-align: center;
+    }
+    .metric-chip .num {
+      font-size: 1.25rem;
+      font-weight: 800;
+      color: var(--text);
+    }
+    .metric-chip .cap {
+      font-size: 0.75rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    /* Figures */
+    figure {
+      margin: 22px 0;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    figure img {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-radius: 6px;
+    }
+    figcaption {
+      margin-top: 10px;
+      font-size: 0.86rem;
+      color: var(--muted);
+    }
+
+    /* Real Clip Demo Tabs */
+    .demo-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .demo-tab {
+      padding: 6px 13px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      color: var(--muted);
+    }
+    .demo-tab.active {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+    .demo-grid {
+      display: grid;
+      grid-template-columns: 1fr 1.3fr;
+      gap: 16px;
+    }
+    @media (max-width: 720px) {
+      .demo-grid { grid-template-columns: 1fr; }
+    }
+    .demo-meta {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      font-size: 0.88rem;
+    }
+    .demo-meta div { margin-bottom: 8px; }
+    .demo-json {
+      background: var(--code-bg);
+      color: #a7f3d0;
+      border-radius: 10px;
+      padding: 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.82rem;
+      overflow-x: auto;
+      white-space: pre-wrap;
+    }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; margin: 14px 0; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.86rem;
+    }
+    th, td {
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border);
+      text-align: center;
+    }
+    th:first-child, td:first-child { text-align: left; }
+    th {
+      background: var(--surface);
+      font-weight: 700;
+      color: var(--text);
+    }
+    tr.highlight { background: #eff6ff; font-weight: 700; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86em;
+      background: var(--surface-2);
+      padding: 2px 5px;
+      border-radius: 4px;
+    }
+
+    .finding-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+      margin-top: 14px;
+    }
+    .finding {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .finding h4 {
+      margin: 0 0 6px;
+      font-size: 0.96rem;
+      color: var(--text);
+    }
+    .finding p { margin: 0; font-size: 0.88rem; }
+
+    footer {
+      padding: 28px 0 44px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+  </style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="container">
+    <div class="pill-tag">Applied Video-VLM &amp; Temporal Action Segmentation</div>
+    <h1>Streaming Video-VLM Temporal Action Segmentation Lab</h1>
+    <p class="subtitle">
+      Online Causal vs. Offline MS-TCN, Dual-Encoder Visual Representations (<code>SigLIP 2 + DINOv2</code>),
+      and Validation-Calibrated Entropy-Gated <code>Qwen3-VL-4B-Instruct</code> LoRA Routing on Real Assembly101 Workstation Video.
+    </p>
+    <div class="author-line">
+      <strong>Xusheng Guo</strong> &nbsp;·&nbsp; <span>Benchmarked on Google Colab NVIDIA L4 (24 GB) · 50 Real Assembly101 HD Videos (23,654 Frames @ 2 Hz)</span>
+    </div>
+    <div class="btn-row">
+      <a class="btn primary" href="https://github.com/guohere/ikea-asm-video-vlm" target="_blank" rel="noopener">GitHub Repository</a>
+      <a class="btn" href="https://github.com/guohere/ikea-asm-video-vlm/blob/main/RESULTS.md" target="_blank" rel="noopener">Full RESULTS.md</a>
+      <a class="btn" href="https://github.com/guohere/ikea-asm-video-vlm/blob/main/notebooks/colab_l4_ikea_asm_lab.ipynb" target="_blank" rel="noopener">Colab L4 Notebook</a>
+      <a class="btn" href="#pareto">Interactive Pareto Explorer</a>
+      <a class="btn" href="#demo">Real Clip Demos</a>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+
+  <section id="abstract">
+    <h2>Overview &amp; Headline Results</h2>
+    <p>
+      Industrial workstation cameras stream continuous multi-minute video of workers assembling mechanical components.
+      Running a large Video-VLM on every sliding clip is too slow for multi-camera factory lines (<code>~2.8 FPS</code>),
+      whereas static image encoders suffer severe frame-to-frame flicker. We study a <strong>two-speed System-1 / System-2 streaming architecture</strong>
+      on <strong>50 real Assembly101 overhead videos</strong> (<code>C10095_rgb_low.mp4</code>, 8 canonical assembly classes),
+      strictly unit-testing zero-lookahead causality and diagnosing real-world failure modes.
+    </p>
+
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="val">43.82% MoF</div>
+        <div class="lbl">Offline OOF MS-TCN (198 FPS)</div>
+        <span class="delta">41.51 Edit · 23.96 F1@25</span>
+      </div>
+      <div class="kpi">
+        <div class="val">+8.15 pp</div>
+        <div class="lbl">DINOv2 Crop + SigLIP 2 Gain</div>
+        <span class="delta">34.41% &rarr; 42.56% Linear Probe</span>
+      </div>
+      <div class="kpi">
+        <div class="val">+12.72 pp</div>
+        <div class="lbl">Qwen3-VL-4B r=8 LoRA (0.13% params)</div>
+        <span class="delta">16.74% &rarr; 29.46% MoF · 3.5&times; lower NLL</span>
+      </div>
+      <div class="kpi">
+        <div class="val">100.0%</div>
+        <div class="lbl">Strict JSON Schema Validity</div>
+        <span class="delta">ECE = 0.002 @ 50% Hybrid Budget</span>
+      </div>
+    </div>
+
+    <h3>System Architecture</h3>
+    <div class="arch-box">Live Overhead Video Stream (2 Hz, Assembly101 C10095)
+   │
+   ▼
+[System-1: Always-On, ~198 FPS on L4 — Strict 0.0 Future Leakage]
+   Frozen SigLIP 2 (full frame) + DINOv2-base (75% tabletop crop)
+     ─► 5-Fold Video-Grouped OOF Linear Probe ─► 8-Channel Causal MS-TCN-lite
+     ─► Post-Hoc Val Temperature Scaling ─► Normalized Predictive Entropy H(p)
+   │
+   ├── Low Entropy (confident) ──► Keep fast System-1 label (0 VLM cost)
+   │
+   └── Top-B% Uncertain / Boundary Windows (B ∈ {0, 10, 25, 50, 100}%)
+        ▼
+[System-2: Sparse Multi-Frame Semantic Reasoning, 2.88 FPS Merged]
+   Qwen3-VL-4B-Instruct (8 raw RGB frames / 4s clip, r=8 LoRA + merge_and_unload)
+     ─► Single-pass `action_id` FIRST-key token log-probs + structured JSON reasoning
+     ─► Val-Calibrated Log-Opinion-Pool Fusion (T_vlm = 1.457, alpha_vlm = 0.28)</div>
+  </section>
+
+  <section id="pareto">
+    <h2>Interactive Streaming Pareto Explorer (Real NVIDIA L4 Measurements)</h2>
+    <p>
+      Drag the slider to inspect the real measured trade-off between <strong>System-2 escalation rate</strong>,
+      <strong>Segmental F1@25</strong>, <strong>Edit Score</strong>, <strong>Calibration (ECE)</strong>, and
+      <strong>Effective Stream FPS</strong> on the 6-video Assembly101 test slice (<code>432</code> real 8-frame clips,
+      <code>100%</code> valid JSON).
+    </p>
+
+    <div class="interactive-card">
+      <div class="slider-header">
+        <div><strong>System-2 VLM Escalation Budget (<code>Qwen3-VL-4B</code> Merged LoRA)</strong></div>
+        <div class="budget-badge" id="budgetLabel">25% VLM Escalation</div>
+      </div>
+      <input type="range" id="budgetSlider" min="0" max="5" step="1" value="2" />
+      <div class="slider-ticks">
+        <span>0% (TCN)</span>
+        <span>10%</span>
+        <span>25%</span>
+        <span>50%</span>
+        <span>100% (Fused)</span>
+        <span>VLM Only</span>
+      </div>
+      <div class="metric-strip">
+        <div class="metric-chip"><div class="num" id="mFps">10.85</div><div class="cap">Effective FPS</div></div>
+        <div class="metric-chip"><div class="num" id="mF125">11.19</div><div class="cap">Segmental F1@25</div></div>
+        <div class="metric-chip"><div class="num" id="mEdit">15.11</div><div class="cap">Edit Score</div></div>
+        <div class="metric-chip"><div class="num" id="mMof">26.38%</div><div class="cap">MoF Accuracy</div></div>
+        <div class="metric-chip"><div class="num" id="mBmae">27.9s</div><div class="cap">Boundary MAE</div></div>
+        <div class="metric-chip"><div class="num" id="mEce">0.026</div><div class="cap">ECE (&darr; better)</div></div>
+      </div>
+    </div>
+
+    <figure>
+      <img src="assets/timeline_gantt.png" alt="Temporal Action Timeline Comparison Gantt Chart" />
+      <figcaption>
+        <strong>Action Timeline Gantt Chart (Real Assembly101 Test Video <code>9011-c03f</code>):</strong>
+        Red triangles mark exact windows where System-1 escalated to <code>Qwen3-VL-4B</code> LoRA (smoothing causal flicker around 45–55s).
+        The bottom bar shows <code>Offline Bidirectional TCN</code> closely recovering <code>attach wheel</code>, <code>attach interior</code>, <code>attach cabin/roof</code>, and <code>inspect/test toy</code>.
+      </figcaption>
+    </figure>
+
+    <figure>
+      <img src="assets/pareto_f1_vs_fps.png" alt="System-1 + System-2 Streaming Pareto Frontier" />
+      <figcaption>
+        <strong>Accuracy vs. Streaming Throughput Pareto Curve (Log FPS):</strong>
+        Escalating 25–50% of uncertain windows raises <code>F1@25</code> from <code>3.9% &rarr; 13.6%</code> and slashes calibration error to <code>ECE = 0.002</code> while running 2&times;–4&times; faster than full-clip VLM inference.
+      </figcaption>
+    </figure>
+  </section>
+
+  <section id="demo">
+    <h2>Real Model Output Demos (Live <code>Qwen3-VL-4B-Instruct</code> L4 Clips)</h2>
+    <p>
+      Inspect actual raw JSON outputs, single-pass <code>action_id</code> token log-prob extraction steps (<code>matched_step: 5</code>),
+      and latencies recorded directly on Assembly101 test video <code>a101_nusar-2021_action_both_9011-c03f</code> on Colab NVIDIA L4.
+    </p>
+
+    <div class="interactive-card">
+      <div class="demo-tabs" id="demoTabs">
+        <button class="demo-tab active" data-idx="0">Clip 1 [0.0s–4.0s]</button>
+        <button class="demo-tab" data-idx="1">Clip 2 [2.0s–6.0s]</button>
+        <button class="demo-tab" data-idx="2">Clip 3 [4.0s–8.0s]</button>
+        <button class="demo-tab" data-idx="3">Clip 4 [6.0s–10.0s]</button>
+      </div>
+      <div class="demo-grid">
+        <div class="demo-meta" id="demoMeta"></div>
+        <div class="demo-json" id="demoJson"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="results">
+    <h2>Full Verified Benchmark Tables</h2>
+
+    <h3>1. Stage 1 — Cross-Session Temporal Action Segmentation (<code>Test = 14</code> Videos, <code>7,832</code> Frames)</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Method</th><th>Backbone</th><th>MoF (%)</th><th>Macro-F1 (%)</th><th>Edit</th><th>F1@10</th><th>F1@25</th><th>F1@50</th><th>B-MAE (s)</th><th>ECE</th><th>FPS</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><code>dummy_majority</code></td><td>—</td><td>31.98</td><td>6.06</td><td>8.43</td><td>9.05</td><td>2.71</td><td>0.00</td><td>121.20</td><td>0.000</td><td>9999</td></tr>
+          <tr><td><code>siglip2_zero_shot</code></td><td>SigLIP 2</td><td>8.31</td><td>5.85</td><td>8.49</td><td>3.25</td><td>1.36</td><td>0.73</td><td>8.64</td><td>0.210</td><td>198.7</td></tr>
+          <tr><td><code>vision_linear_probe</code></td><td>SigLIP 2 only</td><td>34.41</td><td>18.66</td><td>11.30</td><td>6.30</td><td>3.40</td><td>1.40</td><td>11.41</td><td>0.051</td><td>371.2</td></tr>
+          <tr><td><code>vision_linear_probe</code></td><td>SigLIP 2 + DINOv2</td><td>42.56</td><td>28.14</td><td>12.75</td><td>9.30</td><td>5.76</td><td>2.55</td><td>9.08</td><td>0.052</td><td>196.7</td></tr>
+          <tr><td><code>causal_ms_tcn</code> (0-lookahead)</td><td>SigLIP 2 + DINOv2</td><td>39.42</td><td>12.74</td><td>21.96</td><td>15.92</td><td>10.83</td><td>6.37</td><td>38.47</td><td>0.089</td><td>197.9</td></tr>
+          <tr class="highlight"><td><code>offline_ms_tcn</code> (bidirectional)</td><td>SigLIP 2 + DINOv2</td><td>43.82</td><td>38.93</td><td>41.51</td><td>31.30</td><td>23.96</td><td>13.69</td><td>11.48</td><td>0.075</td><td>198.0</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>2. Stage 2 — Zero-Shot vs. Merged <code>r=8</code> LoRA (<code>Qwen3-VL-4B-Instruct</code>)</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>VLM Variant</th><th>Raw Val NLL</th><th>Fitted T<sub>vlm</sub></th><th>Fitted &alpha;<sub>vlm</sub></th><th>MoF (%)</th><th>Macro-F1 (%)</th><th>Edit</th><th>F1@25</th><th>Schema Valid</th><th>Eff. FPS</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><code>vlm_only_zero_shot</code></td><td>6.939</td><td>12.755</td><td>0.11</td><td>16.74</td><td>14.20</td><td>25.95</td><td>12.56</td><td>100.0%</td><td>2.56</td></tr>
+          <tr class="highlight"><td><code>vlm_only_lora</code> (r=8, merged)</td><td>1.980</td><td>1.457</td><td>0.28</td><td>29.46</td><td>23.23</td><td>29.92</td><td>15.73</td><td>100.0%</td><td>2.88</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>3. Stage 3 — Factory-Floor Perturbation Robustness &amp; Unseen-Product Transfer</h3>
+    <figure>
+      <img src="assets/robustness_and_fewshot.png" alt="Factory-Floor Perturbation Robustness and Unseen-Product Few-Shot Adaptation" />
+      <figcaption>
+        <strong>Left:</strong> Across all four perturbations (<code>clean</code>, <code>center_occlusion</code>, <code>low_light_blur</code>, <code>frame_drop_30</code>),
+        <code>hybrid_25_lora</code> (green) consistently outperforms both pure <code>causal_ms_tcn</code> and zero-shot hybrid <code>hybrid_25_zs</code> on <code>F1@25</code>.
+        <strong>Right:</strong> L2-SP anchored adaptation on completely unseen <code>toy_family_c</code> prevents small-shot catastrophic forgetting (<code>40.7%</code> zero-shot MoF transfer).
+      </figcaption>
+    </figure>
+  </section>
+
+  <section id="findings">
+    <h2>Key Scientific &amp; Engineering Discoveries</h2>
+    <div class="finding-list">
+      <div class="finding">
+        <h4>1. High-Dim TCN Overfitting &rarr; 5-Fold OOF Probe</h4>
+        <p>Training <code>1536 &rarr; 64</code> TCN directly on 28 videos overfit badly (<code>64.5%</code> train vs <code>34.3%</code> test MoF). Compressing via a leak-free 5-fold OOF linear probe cut input weights 192&times; and pushed Offline MS-TCN to <code>43.8%</code> MoF / <code>41.5</code> Edit.</p>
+      </div>
+      <div class="finding">
+        <h4>2. Validation-Calibrated Log-Opinion-Pool Fusion</h4>
+        <p>Fitting <code>(T_vlm, alpha_vlm)</code> on <code>val</code> eliminated the ECE blow-up caused by naive logit rescaling, automatically down-weighting overconfident zero-shot VLM (<code>T=12.8, &alpha;=0.11</code>) and up-weighting LoRA (<code>T=1.46, &alpha;=0.28</code>).</p>
+      </div>
+      <div class="finding">
+        <h4>3. JSON Template-Token Loss Dilution in VLM SFT</h4>
+        <p>Despite <code>eval_loss = 0.058</code>, ~27/30 assistant tokens are deterministic JSON boilerplate while only 1 token (<code>action_id</code>) carries the visual decision — motivating our next-step <strong>History-Conditioned + 10&times; Decision-Token-Weighted LoRA</strong> (<code>v2</code> implemented &amp; unit-tested in repo).</p>
+      </div>
+      <div class="finding">
+        <h4>4. Strict Zero-Lookahead Causality Verification</h4>
+        <p>Every online causal conv uses left-only <code>replicate</code> padding; our 16-test unit suite verifies <code>max |&Delta;logits[:, :, :T0]| == 0.0</code> when mutating any future frames <code>t &ge; T0</code>.</p>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="container">
+    Built by <strong>Xusheng Guo</strong> · Open-source code &amp; Colab L4 notebook at
+    <a href="https://github.com/guohere/ikea-asm-video-vlm" target="_blank" rel="noopener">github.com/guohere/ikea-asm-video-vlm</a>
+  </div>
+</footer>
+
+<script>
+  const paretoData = [
+    { label: "0% VLM (Causal MS-TCN Only)", fps: "197.98", f125: "3.92",  edit: "14.32", mof: "26.82%", bmae: "47.8s", ece: "0.032" },
+    { label: "10% VLM Escalation (Hybrid)",  fps: "25.31",  f125: "5.52",  edit: "13.82", mof: "26.58%", bmae: "39.2s", ece: "0.030" },
+    { label: "25% VLM Escalation (Hybrid)",  fps: "10.85",  f125: "11.19", edit: "15.11", mof: "26.38%", bmae: "27.9s", ece: "0.026" },
+    { label: "50% VLM Escalation (Hybrid)",  fps: "5.59",   f125: "13.58", edit: "20.53", mof: "28.09%", bmae: "20.9s", ece: "0.002" },
+    { label: "100% VLM Fused (Hybrid)",      fps: "2.83",   f125: "12.44", edit: "15.14", mof: "31.35%", bmae: "17.7s", ece: "0.051" },
+    { label: "Standalone Qwen3-VL-4B LoRA",  fps: "2.88",   f125: "15.73", edit: "29.92", mof: "29.46%", bmae: "8.9s",  ece: "0.099" }
+  ];
+
+  const slider = document.getElementById("budgetSlider");
+  function updatePareto(idx) {
+    const d = paretoData[idx];
+    document.getElementById("budgetLabel").textContent = d.label;
+    document.getElementById("mFps").textContent = d.fps;
+    document.getElementById("mF125").textContent = d.f125;
+    document.getElementById("mEdit").textContent = d.edit;
+    document.getElementById("mMof").textContent = d.mof;
+    document.getElementById("mBmae").textContent = d.bmae;
+    document.getElementById("mEce").textContent = d.ece;
+  }
+  slider.addEventListener("input", (e) => updatePareto(parseInt(e.target.value, 10)));
+  updatePareto(2);
+
+  const demoClips = [
+    {
+      window: "Frames [0:8] (0.0s – 4.0s)",
+      video: "a101_nusar-2021_action_both_9011-c03f",
+      gt: "0: NA (Transitioning into attach body)",
+      latency: "3165.9 ms (single-pass)",
+      logprob: "source=json_action_id_token | matched_step=5 | token='6'",
+      json: '{\n  "action_id": 6,\n  "action_name": "detach or rework part",\n  "is_transition": false,\n  "reasoning": "Worker picks up and separates yellow plastic parts from the assembly."\n}'
+    },
+    {
+      window: "Frames [4:12] (2.0s – 6.0s)",
+      video: "a101_nusar-2021_action_both_9011-c03f",
+      gt: "3: attach body or bumper",
+      latency: "3135.6 ms (single-pass)",
+      logprob: "source=json_action_id_token | matched_step=5 | token='6'",
+      json: '{\n  "action_id": 6,\n  "action_name": "detach or rework part",\n  "is_transition": false,\n  "reasoning": "Worker picks up and manipulates yellow plastic parts, suggesting disassembly or rework."\n}'
+    },
+    {
+      window: "Frames [8:16] (4.0s – 8.0s)",
+      video: "a101_nusar-2021_action_both_9011-c03f",
+      gt: "3: attach body or bumper",
+      latency: "2978.9 ms (single-pass)",
+      logprob: "source=json_action_id_token | matched_step=5 | token='7'",
+      json: '{\n  "action_id": 7,\n  "action_name": "inspect or test toy",\n  "is_transition": false,\n  "reasoning": "Worker holds toy part, examining it closely without assembling or disassembling."\n}'
+    },
+    {
+      window: "Frames [12:20] (6.0s – 10.0s)",
+      video: "a101_nusar-2021_action_both_9011-c03f",
+      gt: "3: attach body or bumper",
+      latency: "2647.4 ms (single-pass)",
+      logprob: "source=json_action_id_token | matched_step=5 | token='0'",
+      json: '{\n  "action_id": 0,\n  "action_name": "NA",\n  "is_transition": false,\n  "reasoning": "Worker holds parts without assembling; no action performed across frames."\n}'
+    }
+  ];
+
+  function renderDemo(idx) {
+    const c = demoClips[idx];
+    document.getElementById("demoMeta").innerHTML =
+      `<div><strong>Video:</strong> <code>${c.video}</code></div>` +
+      `<div><strong>Clip Window:</strong> ${c.window}</div>` +
+      `<div><strong>Ground Truth:</strong> ${c.gt}</div>` +
+      `<div><strong>Latency (L4 BF16):</strong> ${c.latency}</div>` +
+      `<div><strong>Logprob Debug:</strong> <code>${c.logprob}</code></div>` +
+      `<div style="color:#475569;font-size:0.82rem;margin-top:8px;">Note: Notice how zero-shot Qwen3-VL accurately describes the yellow plastic parts visually but confuses fine-grained assembly verbs without temporal history — motivating LoRA (+12.7 pp MoF) and History-Conditioned SFT.</div>`;
+    document.getElementById("demoJson").textContent = c.json;
+    document.querySelectorAll(".demo-tab").forEach((b, i) => b.classList.toggle("active", i === idx));
+  }
+  document.getElementById("demoTabs").addEventListener("click", (e) => {
+    if (e.target.classList.contains("demo-tab")) {
+      renderDemo(parseInt(e.target.dataset.idx, 10));
+    }
+  });
+  renderDemo(0);
+</script>
+</body>
+</html>
