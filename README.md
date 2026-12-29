@@ -6,7 +6,12 @@
 
 **Online Causal vs. Offline Temporal Action Segmentation, Calibrated Entropy-Gated System-1/System-2 `Qwen3-VL-4B-Instruct` Routing, Factory-Floor Robustness, and Unseen-Product Adaptation on Real Assembly101 Workstation Videos.**
 
-> 🌐 **Interactive Project Website:** **[guohere.github.io/ikea-asm-video-vlm](https://guohere.github.io/ikea-asm-video-vlm/)** (interactive VLM budget Pareto slider, real Assembly101 clip demos, and high-DPI timeline figures).
+> 🌐 **Interactive Project Website:** **[guohere.github.io/ikea-asm-video-vlm](https://guohere.github.io/ikea-asm-video-vlm/)** (live animated video demo, interactive VLM budget Pareto slider, real Assembly101 clip JSON demos, and high-DPI timeline figures).
+
+<p align="center">
+  <img src="docs/assets/assembly101_live_demo.gif" alt="Live Assembly101 Temporal Action Segmentation Demo" width="680" />
+</p>
+<p align="center"><em>Real Assembly101 overhead test video (<code>9011-c03f</code> @ 2.0 Hz) with live scrolling Ground Truth, Causal MS-TCN (0-lookahead), and Offline Bidirectional MS-TCN timelines.</em></p>
 
 This project studies a core applied-research problem in industrial video AI (e.g., live multi-Hz assembly-line monitoring):
 > **How do we convert continuous overhead assembly-station video into accurate, temporally smooth, low-latency structured action timelines — while quantifying the streaming causality tax, handling occlusions/lighting shifts/dropped frames, and adapting to unseen products?**
@@ -68,14 +73,17 @@ Live Assembly RGB Stream (2 Hz, Assembly101 C10095 fixed overhead camera)
 
 ---
 
-### 2. Stage 2 — Calibrated Entropy-Gated System-1/System-2 Pareto Frontier (`Qwen3-VL-4B-Instruct`)
+### 2. Stage 2 — Controlled Method Ablation & Calibrated Pareto Frontier (`Qwen3-VL-4B-Instruct`)
 
-First, comparing **Zero-Shot vs. Merged `r=8` Multi-Frame LoRA** (`5.9M` trainable params = `0.13%` of `4.44B`, `320` balanced 8-frame clips, `2` epochs, `25%` random-position occlusion augmentation, `100.0%` valid JSON):
+First, comparing **Zero-Shot** vs. **Vanilla `r=8` Multi-Frame LoRA** vs. **History-Conditioned + `10×` Decision-Token-Weighted + Vision-Projector LoRA** (`linear_fc1`/`linear_fc2` adapted, `100.0%` valid JSON across all runs):
 
-| Standalone Video-VLM (100% Clips) | Raw Val NLL | Fitted `T_vlm` | Fitted `alpha_vlm` | MoF Acc (%) | Macro-F1 (%) | Edit Score | F1@25 | ECE | Eff. FPS |
+| Standalone Video-VLM Variant (100% Clips) | Trainable Params | Val NLL (Cal) | Fitted `T_vlm` | MoF Acc (%) | Macro-F1 (%) | Edit Score | F1@25 | ECE (↓) | Eff. FPS |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `vlm_only_zero_shot` (`N=5` test vids) | 6.939 | 12.755 | 0.11 | 16.74 | 14.20 | 25.95 | 12.56 | 0.052 | 2.56 |
-| **`vlm_only_lora`** (`N=6` test vids, merged) | **1.980** | **1.457** | **0.28** | **29.46** | **23.23** | **29.92** | **15.73** | 0.099 | **2.88** |
+| `1. Zero-Shot Qwen3-VL-4B` (`N=5` test vids) | 0 (frozen) | 2.032 | 12.755 | 16.74 | 14.20 | 25.95 | 12.56 | 0.052 | 2.56 |
+| `2. Vanilla r=8 LoRA` (`N=6`, flat loss) | 5.90M (0.13%) | 1.955 | 1.457 | **29.46** | **23.23** | 29.92 | 15.73 | 0.099 | **2.88** |
+| `3. History + 10× Token-W + Proj LoRA` (`N=6`) | 8.34M (0.19%) | **1.919** | 1.930 | 25.71 | 20.49 | **30.90** | **16.10** | **0.044** | 2.81 |
+
+> **Controlled Ablation Insight (Error Propagation vs. Temporal Coherence):** Adding causal history + `10×` `action_id` token weighting + vision-projector LoRA beat Vanilla LoRA on **Edit Score (`29.92 → 30.90`)**, **Segmental F1@25 (`15.73 → 16.10`)**, calibrated validation NLL (`1.955 → 1.919`), and cut calibration error **2.25× (`ECE: 0.099 → 0.044`)** — while exposing **System-1 → System-2 error propagation** on frame-wise MoF (`29.46% → 25.71%`) when noisy System-1 history (`25.1%` MoF) is injected unconditionally (motivating confidence-gated history injection).
 
 **Calibrated Entropy-Gated Streaming Pareto Sweep (`vlm_mode=lora`, `N=6` test videos, `432` clips, `100.0%` JSON validity):**
 
@@ -118,7 +126,9 @@ First, comparing **Zero-Shot vs. Merged `r=8` Multi-Frame LoRA** (`5.9M` trainab
 
 ---
 
-## Real Run Demos (`Qwen3-VL-4B-Instruct` Single-Pass JSON + Logprobs on Assembly101)
+## Real Run Demos (`Assembly101` Live Video Storyboard & `Qwen3-VL-4B-Instruct` JSON)
+
+![2x2 Assembly101 Storyboard Demo](docs/assets/assembly101_storyboard.png)
 
 Below are verbatim single-pass outputs captured on **Colab NVIDIA L4 (BF16)** from real Assembly101 test video `a101_nusar-2021_action_both_9011-c03f` (`8`-frame clips, `100.0%` schema validity, exact `action_id` token log-prob extraction at `matched_step = 5`):
 

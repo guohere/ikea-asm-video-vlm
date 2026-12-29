@@ -1,0 +1,151 @@
+{
+  "backend": "hf",
+  "vlm_model_id": "Qwen/Qwen3-VL-4B-Instruct",
+  "vlm_mode": "hw_lora",
+  "history_conditioned": true,
+  "calibrator": {
+    "vlm_temperature": 1.9302,
+    "alpha_vlm": 0.15,
+    "val_nll_tcn": 1.60748,
+    "val_nll_vlm_raw": 2.03725,
+    "val_nll_vlm_cal": 1.91934,
+    "val_nll_fused": 1.59944
+  },
+  "num_test_videos": 6,
+  "vlm_schema_validity_pct": 100.0,
+  "offline_reference": {
+    "method": "offline_ms_tcn",
+    "num_videos": 6,
+    "num_frames": 3442,
+    "mof_acc": 29.63,
+    "frame_macro_f1": 32.86,
+    "edit_score": 32.74,
+    "f1_10": 24.0,
+    "f1_25": 20.0,
+    "f1_50": 10.0,
+    "boundary_mae_sec": 13.0,
+    "ece": 0.0866,
+    "effective_fps": 191.8,
+    "vlm_call_rate": 0.0,
+    "extra": {}
+  },
+  "vlm_only_reference": {
+    "method": "vlm_only_lora",
+    "num_videos": 6,
+    "num_frames": 3442,
+    "mof_acc": 25.71,
+    "frame_macro_f1": 20.49,
+    "edit_score": 30.95,
+    "f1_10": 24.48,
+    "f1_25": 16.08,
+    "f1_50": 7.69,
+    "boundary_mae_sec": 7.164,
+    "ece": 0.0444,
+    "effective_fps": 2.81,
+    "vlm_call_rate": 1.0,
+    "extra": {
+      "vlm_mode": "lora"
+    }
+  },
+  "pareto": [
+    {
+      "method": "hybrid_lora_b000",
+      "num_videos": 6,
+      "num_frames": 3442,
+      "mof_acc": 25.13,
+      "frame_macro_f1": 7.38,
+      "edit_score": 15.49,
+      "f1_10": 11.76,
+      "f1_25": 7.49,
+      "f1_50": 3.21,
+      "boundary_mae_sec": 30.068,
+      "ece": 0.0837,
+      "effective_fps": 198.81,
+      "vlm_call_rate": 0.0,
+      "extra": {
+        "budget": 0.0,
+        "vlm_mode": "lora"
+      }
+    },
+    {
+      "method": "hybrid_lora_b010",
+      "num_videos": 6,
+      "num_frames": 3442,
+      "mof_acc": 24.93,
+      "frame_macro_f1": 7.28,
+      "edit_score": 15.15,
+      "f1_10": 11.49,
+      "f1_25": 5.75,
+      "f1_50": 3.45,
+      "boundary_mae_sec": 34.45,
+      "ece": 0.0845,
+      "effective_fps": 24.79,
+      "vlm_call_rate": 0.0995,
+      "extra": {
+        "budget": 0.1,
+        "vlm_mode": "lora"
+      }
+    },
+    {
+      "method": "hybrid_lora_b025",
+      "num_videos": 6,
+      "num_frames": 3442,
+      "mof_acc": 24.96,
+      "frame_macro_f1": 7.23,
+      "edit_score": 15.74,
+      "f1_10": 11.9,
+      "f1_25": 5.95,
+      "f1_50": 3.57,
+      "boundary_mae_sec": 33.45,
+      "ece": 0.0816,
+      "effective_fps": 10.57,
+      "vlm_call_rate": 0.25,
+      "extra": {
+        "budget": 0.25,
+        "vlm_mode": "lora"
+      }
+    },
+    {
+      "method": "hybrid_lora_b050",
+      "num_videos": 6,
+      "num_frames": 3442,
+      "mof_acc": 24.96,
+      "frame_macro_f1": 7.24,
+      "edit_score": 15.06,
+      "f1_10": 11.43,
+      "f1_25": 5.71,
+      "f1_50": 3.43,
+      "boundary_mae_sec": 33.45,
+      "ece": 0.0768,
+      "effective_fps": 5.43,
+      "vlm_call_rate": 0.5,
+      "extra": {
+        "budget": 0.5,
+        "vlm_mode": "lora"
+      }
+    },
+    {
+      "method": "hybrid_lora_b100",
+      "num_videos": 6,
+      "num_frames": 3442,
+      "mof_acc": 24.99,
+      "frame_macro_f1": 7.25,
+      "edit_score": 15.73,
+      "f1_10": 11.3,
+      "f1_25": 5.65,
+      "f1_50": 3.39,
+      "boundary_mae_sec": 33.45,
+      "ece": 0.0903,
+      "effective_fps": 2.77,
+      "vlm_call_rate": 1.0,
+      "extra": {
+        "budget": 1.0,
+        "vlm_mode": "lora"
+      }
+    }
+  ],
+  "plots": {
+    "gantt": "outputs/plots/timeline_gantt.png",
+    "pareto": "outputs/plots/pareto_f1_vs_fps.png"
+  }
+}
