@@ -1,12 +1,12 @@
 # Streaming Video-VLM Temporal Action Segmentation Lab
 
-[![Project Page](https://img.shields.io/badge/Project_Page-GitHub_Pages-2563eb?style=for-the-badge)](https://guohere.github.io/ikea-asm-video-vlm/)
-[![Open In Colab](https://img.shields.io/badge/Colab-NVIDIA_L4_Notebook-f9ab00?style=for-the-badge&logo=googlecolab)](https://github.com/guohere/ikea-asm-video-vlm/blob/main/notebooks/colab_l4_ikea_asm_lab.ipynb)
+[![Project Page](https://img.shields.io/badge/Project_Page-GitHub_Pages-2563eb?style=for-the-badge)](https://guohere.github.io/streaming-video-vlm/)
+[![Open In Colab](https://img.shields.io/badge/Colab-NVIDIA_L4_Notebook-f9ab00?style=for-the-badge&logo=googlecolab)](https://github.com/guohere/streaming-video-vlm/blob/main/notebooks/colab_l4_ikea_asm_lab.ipynb)
 [![Tests](https://img.shields.io/badge/Unit_Tests-16%2F16_Passing-059669?style=for-the-badge)](tests/)
 
-**Online Causal vs. Offline Temporal Action Segmentation, Calibrated Entropy-Gated System-1/System-2 `Qwen3-VL-4B-Instruct` Routing, Factory-Floor Robustness, and Unseen-Product Adaptation on Real Assembly101 Workstation Videos.**
+**Two-speed streaming temporal action segmentation (`SigLIP 2 + DINOv2 + Causal MS-TCN` + entropy-gated `Qwen3-VL-4B-Instruct` LoRA) benchmarked on Assembly101.**
 
-> 🌐 **Interactive Project Website:** **[guohere.github.io/ikea-asm-video-vlm](https://guohere.github.io/ikea-asm-video-vlm/)** (live animated video demo, interactive VLM budget Pareto slider, real Assembly101 clip JSON demos, and high-DPI timeline figures).
+> 🌐 **Interactive Project Website:** **[guohere.github.io/streaming-video-vlm](https://guohere.github.io/streaming-video-vlm/)** (live animated video demo, interactive VLM budget Pareto slider, real Assembly101 clip JSON demos, and high-DPI timeline figures).
 
 <p align="center">
   <img src="docs/assets/assembly101_live_demo.gif" alt="Live Assembly101 Temporal Action Segmentation Demo" width="680" />
@@ -163,7 +163,7 @@ python scripts/generate_visual_demo.py --backend hf --video-idx 0
 ## Repository Structure & Quickstart
 
 ```text
-ikea-asm-video-vlm/
+streaming-video-vlm/
 ├── configs/default.yaml                     # Typed experiment hyperparameters
 ├── notebooks/colab_l4_ikea_asm_lab.ipynb    # Turnkey Google Colab NVIDIA L4 runner
 ├── outputs/

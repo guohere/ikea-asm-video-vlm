@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ikea-video-vlm"
 version = "0.1.0"
-description = "Streaming Temporal Action Segmentation & Video-VLM Efficiency Lab on IKEA ASM (SigLIP 2 + Causal MS-TCN-lite + Entropy-Gated Qwen3-VL-4B + Multi-Frame LoRA)"
+description = "Two-speed streaming temporal action segmentation (SigLIP 2 + DINOv2 + Causal MS-TCN + entropy-gated Qwen3-VL-4B LoRA) benchmarked on Assembly101."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
