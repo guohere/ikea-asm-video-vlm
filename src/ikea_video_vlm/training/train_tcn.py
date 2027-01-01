@@ -144,6 +144,104 @@ def compute_oof_probe_probabilities(
     return final_oof, full_weights
 
 
+def compute_oof_causal_tcn_predictions(
+    train_embeddings: Sequence[np.ndarray],
+    train_labels: Sequence[Sequence[int]],
+    id2name: dict[int, str],
+    cfg: TCNConfig,
+    n_folds: int = 5,
+    fps: float = 2.0,
+    na_id: int = 0,
+    seed: int = 42,
+    device: str | None = None,
+) -> tuple[list[list[int]], float]:
+    """Compute leak-free 5-fold video-grouped OOF Causal MS-TCN predictions for training videos.
+
+    Each held-out fold video is predicted using a Probe + Causal MS-TCN trained strictly on the
+    remaining folds (zero exposure of held-out videos to either the frame probe or the TCN),
+    eliminating in-sample System-1 exposure bias when building history-conditioned VLM SFT prompts.
+    """
+    sorted_ids = sorted(id2name.keys())
+    id_to_idx = {cid: i for i, cid in enumerate(sorted_ids)}
+    num_classes = len(sorted_ids)
+    n_vids = len(train_embeddings)
+    k = min(n_folds, n_vids)
+    oof_preds: list[list[int] | None] = [None] * n_vids
+
+    if k < 2:
+        idx_lbls = [[id_to_idx[int(y)] for y in seq] for seq in train_labels]
+        oof_p, full_w = compute_oof_probe_probabilities(
+            train_embeddings, idx_lbls, num_classes=num_classes, n_folds=2, C=0.5
+        )
+        res = train_ms_tcn(
+            oof_p, train_labels, [], [], id2name, cfg, causal=True, fps=fps, na_id=na_id, seed=seed, device=device
+        )
+        for i, emb in enumerate(train_embeddings):
+            _, pr, _ = predict_tcn_sequence(res.model, None, emb, device=device, probe_weights=full_w)
+            oof_preds[i] = [sorted_ids[int(c)] for c in np.argmax(pr, axis=-1)]
+    else:
+        for fold in range(k):
+            val_idx = [i for i in range(n_vids) if i % k == fold]
+            trn_idx = [i for i in range(n_vids) if i % k != fold]
+            if not trn_idx:
+                continue
+
+            # Hold out 1 training-fold video for internal early stopping so val_idx stays 100% unseen.
+            if len(trn_idx) >= 4:
+                inner_val_idx = [trn_idx[-1]]
+                inner_trn_idx = trn_idx[:-1]
+            else:
+                inner_val_idx = []
+                inner_trn_idx = trn_idx
+
+            inner_embs = [train_embeddings[i] for i in inner_trn_idx]
+            inner_lbls = [train_labels[i] for i in inner_trn_idx]
+            inner_idx_lbls = [[id_to_idx[int(y)] for y in seq] for seq in inner_lbls]
+
+            inner_oof_probs, fold_probe_w = compute_oof_probe_probabilities(
+                inner_embs,
+                inner_idx_lbls,
+                num_classes=num_classes,
+                n_folds=min(4, len(inner_trn_idx)),
+                C=0.5,
+            )
+            inner_val_probs = [
+                apply_frame_probe_weights(fold_probe_w, train_embeddings[i]) for i in inner_val_idx
+            ]
+            inner_val_lbls = [train_labels[i] for i in inner_val_idx]
+
+            fold_res = train_ms_tcn(
+                train_embeddings=inner_oof_probs,
+                train_labels=inner_lbls,
+                val_embeddings=inner_val_probs,
+                val_labels=inner_val_lbls,
+                id2name=id2name,
+                cfg=cfg,
+                causal=True,
+                fps=fps,
+                na_id=na_id,
+                seed=seed + fold,
+                device=device,
+            )
+            for i in val_idx:
+                _, pr, _ = predict_tcn_sequence(
+                    fold_res.model, None, train_embeddings[i], device=device, probe_weights=fold_probe_w
+                )
+                oof_preds[i] = [sorted_ids[int(c)] for c in np.argmax(pr, axis=-1)]
+
+    final_preds = [
+        p if p is not None else [sorted_ids[0]] * len(train_labels[i])
+        for i, p in enumerate(oof_preds)
+    ]
+    correct = sum(
+        sum(int(a == b) for a, b in zip(gt, pr))
+        for gt, pr in zip(train_labels, final_preds)
+    )
+    total = max(1, sum(len(gt) for gt in train_labels))
+    oof_mof = round(100.0 * correct / total, 2)
+    return final_preds, oof_mof
+
+
 def predict_tcn_sequence(
     model: MultiStageTCN,
     scaler: TemperatureScaler | None,

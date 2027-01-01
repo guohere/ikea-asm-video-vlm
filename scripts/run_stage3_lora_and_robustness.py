@@ -35,6 +35,7 @@ from ikea_video_vlm.models.siglip_extractor import (
 from ikea_video_vlm.models.video_vlm import MockVideoVLMEngine, QwenVideoVLMEngine
 from ikea_video_vlm.training.train_tcn import (
     apply_frame_probe_weights,
+    compute_oof_causal_tcn_predictions,
     compute_oof_probe_probabilities,
     finetune_tcn_few_shot,
     fit_frame_probe_weights,
@@ -58,6 +59,17 @@ def main() -> None:
         "--history-conditioned",
         action="store_true",
         help="Train & evaluate VLM with strictly causal System-1 past action history.",
+    )
+    parser.add_argument(
+        "--oof-history",
+        action="store_true",
+        help="Use 5-fold video-grouped OOF Causal MS-TCN predictions (zero in-sample/GT leak) for training history.",
+    )
+    parser.add_argument(
+        "--history-dropout",
+        type=float,
+        default=0.0,
+        help="Scheduled-sampling dropout probability on causal history prompts during LoRA training (e.g. 0.30).",
     )
     parser.add_argument(
         "--decision-token-weight",
@@ -124,10 +136,8 @@ def main() -> None:
         else:
             sys1_preds_by_video: dict[str, list[int]] | None = None
             if args.history_conditioned:
-                print("Computing strictly causal System-1 predictions on train/val for history-conditioned LoRA...")
-                sys1_preds_by_video = {}
-                for s in splits["train"] + splits["val"]:
-                    feat = extract_or_load_video_features(
+                train_feats = [
+                    extract_or_load_video_features(
                         sample=s,
                         extractor=extractor,
                         id2name=id2name,
@@ -136,6 +146,66 @@ def main() -> None:
                         pert_type="clean",
                         seed=cfg.seed,
                     )
+                    for s in splits["train"]
+                ]
+                val_feats = [
+                    extract_or_load_video_features(
+                        sample=s,
+                        extractor=extractor,
+                        id2name=id2name,
+                        cache_dir=cfg.data.features_dir,
+                        pert_name="clean",
+                        pert_type="clean",
+                        seed=cfg.seed,
+                    )
+                    for s in splits["val"]
+                ]
+
+                sys1_preds_by_video = {}
+                # Measure in-sample train MoF for transparent exposure-bias comparison
+                insample_preds = []
+                for s, feat in zip(splits["train"], train_feats):
+                    _, pr, _ = predict_tcn_sequence(
+                        causal_model, causal_scaler, feat.embeddings, probe_weights=probe_weights
+                    )
+                    insample_preds.append([sorted_ids[int(i)] for i in np.argmax(pr, axis=-1)])
+                insample_correct = sum(
+                    sum(int(a == b) for a, b in zip(s.frame_labels, p))
+                    for s, p in zip(splits["train"], insample_preds)
+                )
+                insample_total = max(1, sum(len(s.frame_labels) for s in splits["train"]))
+                insample_mof = 100.0 * insample_correct / insample_total
+
+                if args.oof_history:
+                    print(
+                        "Computing 5-fold video-grouped OOF Causal MS-TCN predictions on train "
+                        "(eliminating in-sample System-1 exposure bias)..."
+                    )
+                    oof_train_preds, oof_mof = compute_oof_causal_tcn_predictions(
+                        train_embeddings=[f.embeddings for f in train_feats],
+                        train_labels=[s.frame_labels for s in splits["train"]],
+                        id2name=id2name,
+                        cfg=cfg.tcn,
+                        n_folds=5,
+                        fps=cfg.data.sample_fps,
+                        na_id=na_id,
+                        seed=cfg.seed,
+                    )
+                    print(
+                        f"  Train Causal TCN MoF: in-sample={insample_mof:.2f}% vs. "
+                        f"5-fold OOF={oof_mof:.2f}% (matches unseen test noise distribution)"
+                    )
+                    for s, p in zip(splits["train"], oof_train_preds):
+                        sys1_preds_by_video[s.video_id] = p
+                else:
+                    print(
+                        f"Computing in-sample Causal System-1 predictions on train (MoF={insample_mof:.2f}%)..."
+                    )
+                    for s, p in zip(splits["train"], insample_preds):
+                        sys1_preds_by_video[s.video_id] = p
+
+                # Validation split is already out-of-sample for the full causal_model
+                for s, feat in zip(splits["val"], val_feats):
                     _, pr, _ = predict_tcn_sequence(
                         causal_model, causal_scaler, feat.embeddings, probe_weights=probe_weights
                     )
@@ -145,7 +215,8 @@ def main() -> None:
 
             print(
                 f"Starting multi-frame Qwen3-VL LoRA fine-tuning -> {lora_out_dir} "
-                f"(history={args.history_conditioned}, decision_w={args.decision_token_weight}, "
+                f"(history={args.history_conditioned}, oof_history={args.oof_history}, "
+                f"history_dropout={args.history_dropout}, decision_w={args.decision_token_weight}, "
                 f"adapt_projector={args.adapt_vision_projector})..."
             )
             lora_summary = train_video_vlm_lora(
@@ -158,6 +229,8 @@ def main() -> None:
                 action_name_token_weight=args.action_name_token_weight,
                 adapt_vision_projector=args.adapt_vision_projector,
                 system1_preds_by_video=sys1_preds_by_video,
+                history_dropout_prob=args.history_dropout,
+                use_gt_history_fallback=(not args.oof_history),
                 output_dir_override=lora_out_dir,
             )
             print(f"LoRA training finished: {json.dumps(lora_summary, indent=2)}")

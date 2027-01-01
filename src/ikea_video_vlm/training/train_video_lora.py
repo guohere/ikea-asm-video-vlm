@@ -116,6 +116,8 @@ def build_balanced_clip_sft_examples(
     seed: int = 42,
     history_conditioning: bool = False,
     system1_preds_by_video: dict[str, list[int]] | None = None,
+    history_dropout_prob: float = 0.0,
+    use_gt_history_fallback: bool = True,
 ) -> list[ClipSFTExample]:
     """Sample class-balanced 8-frame assembly clips (optionally with strictly causal past history)."""
     rng = random.Random(seed)
@@ -146,20 +148,22 @@ def build_balanced_clip_sft_examples(
                 causal_hist: str | None = None
                 if history_conditioning:
                     # Strictly use past frames ONLY (< start_f): zero future leakage!
-                    # Prefer real System-1 causal predictions (75% of the time when available)
-                    # to match test-time noise distribution and prevent exposure bias.
-                    sys1_seq = (system1_preds_by_video or {}).get(s.video_id)
-                    if sys1_seq is not None and rng.random() < 0.75:
-                        past_labels = list(sys1_seq[:start_f])
+                    # Scheduled-sampling history dropout forces the VLM to still rely on visual frames
+                    # when System-1 history is absent or noisy.
+                    if history_dropout_prob > 0.0 and rng.random() < history_dropout_prob:
+                        causal_hist = None
                     else:
-                        # Lightly perturbed past GT (20% random segment swap) prevents blind copying
-                        past_labels = list(s.frame_labels[:start_f])
-                    causal_hist = format_causal_history_summary(
-                        past_frame_labels=past_labels,
-                        id2name=id2name,
-                        fps=s.fps,
-                        max_segments=6,
-                    )
+                        sys1_seq = (system1_preds_by_video or {}).get(s.video_id)
+                        if sys1_seq is not None and (not use_gt_history_fallback or rng.random() < 0.75):
+                            past_labels = list(sys1_seq[:start_f])
+                        else:
+                            past_labels = list(s.frame_labels[:start_f])
+                        causal_hist = format_causal_history_summary(
+                            past_frame_labels=past_labels,
+                            id2name=id2name,
+                            fps=s.fps,
+                            max_segments=6,
+                        )
 
                 selected.append(
                     ClipSFTExample(
@@ -214,6 +218,8 @@ def train_video_vlm_lora(
     action_name_token_weight: float = 1.0,
     adapt_vision_projector: bool = False,
     system1_preds_by_video: dict[str, list[int]] | None = None,
+    history_dropout_prob: float = 0.0,
+    use_gt_history_fallback: bool = True,
     output_dir_override: str | None = None,
 ) -> dict[str, Any]:
     """Run PEFT LoRA fine-tuning of Qwen3-VL-4B-Instruct on multi-frame assembly clips."""
@@ -230,6 +236,8 @@ def train_video_vlm_lora(
         seed=cfg.seed,
         history_conditioning=history_conditioning,
         system1_preds_by_video=system1_preds_by_video,
+        history_dropout_prob=history_dropout_prob,
+        use_gt_history_fallback=use_gt_history_fallback,
     )
     val_clips = build_balanced_clip_sft_examples(
         samples=val_samples,
@@ -241,6 +249,8 @@ def train_video_vlm_lora(
         seed=cfg.seed + 1,
         history_conditioning=history_conditioning,
         system1_preds_by_video=system1_preds_by_video,
+        history_dropout_prob=0.0,
+        use_gt_history_fallback=use_gt_history_fallback,
     )
 
     processor = AutoProcessor.from_pretrained(cfg.models.vlm_model_id)
@@ -453,6 +463,8 @@ def train_video_vlm_lora(
         "val_clips": len(val_clips),
         "occlusion_aug_prob": cfg.lora.occlusion_aug_prob,
         "history_conditioning": bool(history_conditioning),
+        "history_dropout_prob": float(history_dropout_prob),
+        "oof_system1_history_only": bool(not use_gt_history_fallback and system1_preds_by_video is not None),
         "decision_token_weight": float(decision_token_weight),
         "action_name_token_weight": float(action_name_token_weight),
         "adapt_vision_projector": bool(adapt_vision_projector),

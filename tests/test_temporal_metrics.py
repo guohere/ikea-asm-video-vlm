@@ -139,6 +139,69 @@ class TestTemporalMetrics(unittest.TestCase):
             self.assertEqual(y[15], 5)  # inside screw chassis
             self.assertEqual(y[-1], 0)  # trailing margin NA
 
+    def test_oof_causal_tcn_and_history_dropout_no_gt_leak(self) -> None:
+        from ikea_video_vlm.config import TCNConfig
+        from ikea_video_vlm.data.ikea_asm import VideoSample
+        from ikea_video_vlm.training.train_tcn import compute_oof_causal_tcn_predictions
+        from ikea_video_vlm.training.train_video_lora import build_balanced_clip_sft_examples
+
+        rng = np.random.default_rng(7)
+        embs = [rng.normal(size=(24, 16)).astype(np.float32) for _ in range(6)]
+        lbls = [[(t // 6) % 4 for t in range(24)] for _ in range(6)]
+        cfg = TCNConfig(num_stages=1, num_layers=3, hidden_dim=16, epochs=2, dropout=0.1)
+        oof_preds, oof_mof = compute_oof_causal_tcn_predictions(
+            train_embeddings=embs,
+            train_labels=lbls,
+            id2name=self.id2name,
+            cfg=cfg,
+            n_folds=3,
+            fps=2.0,
+            na_id=0,
+            seed=7,
+            device="cpu",
+        )
+        self.assertEqual(len(oof_preds), 6)
+        self.assertTrue(0.0 <= oof_mof <= 100.0)
+        for p, y in zip(oof_preds, lbls):
+            self.assertEqual(len(p), len(y))
+            self.assertTrue(all(c in self.id2name for c in p))
+
+        # Verify pure OOF System-1 history + dropout never leaks GT labels
+        dummy_samples = [
+            VideoSample(
+                video_id=f"vid_{i}",
+                product="toy_a",
+                environment="env_0",
+                camera_view="overhead",
+                split="train",
+                fps=2.0,
+                frame_labels=[1] * 20 + [2] * 20,  # GT past is action 1 ("pick up leg")
+            )
+            for i in range(4)
+        ]
+        # Distinct OOF System-1 predictions: always action 3 ("attach table leg")
+        oof_sys1 = {s.video_id: [3] * 40 for s in dummy_samples}
+        examples = build_balanced_clip_sft_examples(
+            samples=dummy_samples,
+            id2name=self.id2name,
+            clip_seconds=4.0,
+            stride_seconds=2.0,
+            max_clips=40,
+            seed=123,
+            history_conditioning=True,
+            system1_preds_by_video=oof_sys1,
+            history_dropout_prob=0.40,
+            use_gt_history_fallback=False,
+        )
+        dropped = sum(1 for ex in examples if ex.causal_history is None)
+        kept = [ex for ex in examples if ex.causal_history is not None and ex.start_frame > 0]
+        self.assertGreater(dropped, 0)
+        self.assertGreater(len(kept), 0)
+        for ex in kept:
+            assert ex.causal_history is not None
+            self.assertIn("attach table leg", ex.causal_history)
+            self.assertNotIn("pick up leg", ex.causal_history)
+
 
 if __name__ == "__main__":
     unittest.main()
