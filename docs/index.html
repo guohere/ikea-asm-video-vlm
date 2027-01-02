@@ -532,28 +532,30 @@
 
     <h3>2. Stage 2 — Controlled Method Ablation (<code>Qwen3-VL-4B-Instruct</code>, Single-Pass <code>action_id</code> Logprobs)</h3>
     <p>
-      To test whether injecting strictly causal System-1 history + upweighting the <code>action_id</code> decision token (<code>10&times;</code>) + adapting the vision-language projector (<code>linear_fc1/fc2</code>) overcomes 4-second temporal myopia and JSON template-token loss dilution, we run a controlled 3-way ablation on the exact same Assembly101 test split:
+      To test whether injecting strictly causal System-1 history + upweighting the <code>action_id</code> decision token (<code>10&times;</code>) + adapting the vision-language projector (<code>linear_fc1/fc2</code>) overcomes 4-second temporal myopia and JSON template-token loss dilution—and to isolate <strong>exposure bias</strong> from in-sample System-1 histories—we run a controlled 4-way ablation on the exact same Assembly101 test split:
     </p>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>VLM Variant</th><th>Trainable Params</th><th>Val NLL (Cal)</th><th>Fitted T<sub>vlm</sub></th><th>MoF (%)</th><th>Macro-F1 (%)</th><th>Edit</th><th>F1@25</th><th>ECE (&darr;)</th><th>Eff. FPS</th>
+            <th>VLM Variant</th><th>Trainable Params</th><th>Val NLL (Cal &darr;)</th><th>T<sub>vlm</sub></th><th>&alpha;<sub>vlm</sub></th><th>MoF (%)</th><th>Macro-F1 (%)</th><th>Edit</th><th>F1@25</th><th>ECE (&darr;)</th><th>FPS</th>
           </tr>
         </thead>
         <tbody>
-          <tr><td><code>1. Zero-Shot Qwen3-VL-4B</code> (4s clip)</td><td>0 (frozen)</td><td>2.032</td><td>12.755</td><td>16.74</td><td>14.20</td><td>25.95</td><td>12.56</td><td>0.052</td><td>2.56</td></tr>
-          <tr class="highlight"><td><code>2. Vanilla r=8 LoRA</code> (4s clip, flat loss)</td><td>5.90M (0.13%)</td><td>1.955</td><td>1.457</td><td><strong>29.46</strong></td><td><strong>23.23</strong></td><td>29.92</td><td>15.73</td><td>0.099</td><td><strong>2.88</strong></td></tr>
-          <tr class="highlight"><td><code>3. History + 10&times; Token-W + Proj LoRA</code></td><td>8.34M (0.19%)</td><td><strong>1.919</strong></td><td>1.930</td><td>25.71</td><td>20.49</td><td><strong>30.90</strong></td><td><strong>16.10</strong></td><td><strong>0.044</strong></td><td>2.81</td></tr>
+          <tr><td><code>1. Zero-Shot Qwen3-VL-4B</code> (4s clip)</td><td>0 (frozen)</td><td>2.032</td><td>12.755</td><td>0.11</td><td>16.74</td><td>14.20</td><td>25.95</td><td>12.56</td><td>0.052</td><td>2.56</td></tr>
+          <tr><td><code>2. Vanilla r=8 LoRA</code> (4s clip, flat loss)</td><td>5.90M (0.13%)</td><td>1.955</td><td>1.457</td><td>0.28</td><td><strong>29.46</strong></td><td>23.23</td><td>29.92</td><td>15.73</td><td>0.099</td><td><strong>2.88</strong></td></tr>
+          <tr><td><code>3. In-Sample History + 10&times; + Proj LoRA</code></td><td>8.34M (0.19%)</td><td>1.919</td><td>1.930</td><td>0.15</td><td>25.71</td><td>20.49</td><td>30.95</td><td>16.08</td><td><strong>0.044</strong></td><td>2.81</td></tr>
+          <tr class="highlight"><td><code>4. 5-Fold OOF History + 30% Drop + 10&times; + Proj</code></td><td>8.34M (0.19%)</td><td><strong>1.858</strong></td><td><strong>1.588</strong></td><td><strong>0.40</strong></td><td>28.94</td><td><strong>24.23</strong></td><td><strong>31.76</strong></td><td><strong>18.56</strong></td><td>0.072</td><td>2.73</td></tr>
         </tbody>
       </table>
     </div>
     <p style="font-size: 0.88rem; color: #475569;">
-      <strong>Controlled Ablation Finding (Error Propagation vs. Temporal Coherence):</strong>
-      Variant 3 improved <strong>Edit Score (<code>29.9 &rarr; 30.9</code>)</strong>, <strong>Segmental F1@25 (<code>15.7 &rarr; 16.1</code>)</strong>,
-      calibrated validation NLL (<code>1.955 &rarr; 1.919</code>), and slashed calibration error <strong>2.25&times; (<code>ECE: 0.099 &rarr; 0.044</code>)</strong>.
-      However, unconditionally feeding noisy causal System-1 history (<code>25.1%</code> MoF on those 6 videos) pulled frame-wise MoF down (<code>29.5% &rarr; 25.7%</code>),
-      exposing <em>System-1 &rarr; System-2 error propagation</em> and motivating confidence-gated history injection.
+      <strong>Exposure-Bias Ablation Finding:</strong>
+      Generating System-1 histories in-sample on training videos created a <strong>19.8 pp exposure-bias gap</strong>
+      (<code>48.40%</code> in-sample vs. <code>28.64%</code> 5-fold video-grouped OOF Causal TCN MoF), causing Variant 3 to over-trust noisy histories (<code>MoF: 29.46% &rarr; 25.71%</code>, <code>&alpha;<sub>vlm</sub> = 0.15</code>).
+      Switching to <strong>5-fold video-grouped OOF Causal TCN histories + 30% scheduled-sampling history dropout</strong> (Variant 4) recovered <strong><code>+3.23 pp</code> MoF</strong>, set new highs across
+      <strong>Macro-F1 (<code>24.23%</code>)</strong>, <strong>Edit Score (<code>31.76</code>)</strong>, <strong>Segmental F1@25 (<code>18.56</code>)</strong>,
+      and <strong>Calibrated Val NLL (<code>1.858</code>)</strong>, and raised validation-learned fusion trust <code>&alpha;<sub>vlm</sub></code> <strong>2.67&times; (<code>0.15 &rarr; 0.40</code>)</strong>.
     </p>
 
     <figure>

@@ -2,7 +2,7 @@
 
 [![Project Page](https://img.shields.io/badge/Project_Page-GitHub_Pages-2563eb?style=for-the-badge)](https://guohere.github.io/streaming-video-vlm/)
 [![Open In Colab](https://img.shields.io/badge/Colab-NVIDIA_L4_Notebook-f9ab00?style=for-the-badge&logo=googlecolab)](https://github.com/guohere/streaming-video-vlm/blob/main/notebooks/colab_l4_ikea_asm_lab.ipynb)
-[![Tests](https://img.shields.io/badge/Unit_Tests-16%2F16_Passing-059669?style=for-the-badge)](tests/)
+[![Tests](https://img.shields.io/badge/Unit_Tests-17%2F17_Passing-059669?style=for-the-badge)](tests/)
 
 **Two-speed streaming temporal action segmentation (`SigLIP 2 + DINOv2 + Causal MS-TCN` + entropy-gated `Qwen3-VL-4B-Instruct` LoRA) benchmarked on Assembly101.**
 
@@ -75,15 +75,16 @@ Live Assembly RGB Stream (2 Hz, Assembly101 C10095 fixed overhead camera)
 
 ### 2. Stage 2 — Controlled Method Ablation & Calibrated Pareto Frontier (`Qwen3-VL-4B-Instruct`)
 
-First, comparing **Zero-Shot** vs. **Vanilla `r=8` Multi-Frame LoRA** vs. **History-Conditioned + `10×` Decision-Token-Weighted + Vision-Projector LoRA** (`linear_fc1`/`linear_fc2` adapted, `100.0%` valid JSON across all runs):
+First, comparing **Zero-Shot** vs. **Vanilla `r=8` Multi-Frame LoRA** vs. **In-Sample History + `10×` Token-W + Vision-Projector LoRA** vs. **5-Fold Video-Grouped OOF History + 30% History-Dropout + `10×` Token-W + Vision-Projector LoRA** (`100.0%` valid JSON across all runs):
 
-| Standalone Video-VLM Variant (100% Clips) | Trainable Params | Val NLL (Cal) | Fitted `T_vlm` | MoF Acc (%) | Macro-F1 (%) | Edit Score | F1@25 | ECE (↓) | Eff. FPS |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `1. Zero-Shot Qwen3-VL-4B` (`N=5` test vids) | 0 (frozen) | 2.032 | 12.755 | 16.74 | 14.20 | 25.95 | 12.56 | 0.052 | 2.56 |
-| `2. Vanilla r=8 LoRA` (`N=6`, flat loss) | 5.90M (0.13%) | 1.955 | 1.457 | **29.46** | **23.23** | 29.92 | 15.73 | 0.099 | **2.88** |
-| `3. History + 10× Token-W + Proj LoRA` (`N=6`) | 8.34M (0.19%) | **1.919** | 1.930 | 25.71 | 20.49 | **30.90** | **16.10** | **0.044** | 2.81 |
+| Standalone Video-VLM Variant (100% Clips) | Trainable Params | Val NLL (Cal ↓) | Fitted `T_vlm` | Learned `alpha_vlm` | MoF Acc (%) | Macro-F1 (%) | Edit Score | F1@25 | ECE (↓) | Eff. FPS |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `1. Zero-Shot Qwen3-VL-4B` (`N=5` test vids) | 0 (frozen) | 2.032 | 12.755 | 0.11 | 16.74 | 14.20 | 25.95 | 12.56 | 0.052 | 2.56 |
+| `2. Vanilla r=8 LoRA` (`N=6`, flat loss) | 5.90M (0.13%) | 1.955 | 1.457 | 0.28 | **29.46** | 23.23 | 29.92 | 15.73 | 0.099 | **2.88** |
+| `3. In-Sample History + 10× Token-W + Proj LoRA` (`N=6`) | 8.34M (0.19%) | 1.919 | 1.930 | 0.15 | 25.71 | 20.49 | 30.95 | 16.08 | **0.044** | 2.81 |
+| **`4. 5-Fold OOF History + 30% Dropout + 10× + Proj LoRA`** (`N=6`) | **8.34M (0.19%)** | **1.858** | **1.588** | **0.40** | 28.94 | **24.23** | **31.76** | **18.56** | 0.072 | 2.73 |
 
-> **Controlled Ablation Insight (Error Propagation vs. Temporal Coherence):** Adding causal history + `10×` `action_id` token weighting + vision-projector LoRA beat Vanilla LoRA on **Edit Score (`29.92 → 30.90`)**, **Segmental F1@25 (`15.73 → 16.10`)**, calibrated validation NLL (`1.955 → 1.919`), and cut calibration error **2.25× (`ECE: 0.099 → 0.044`)** — while exposing **System-1 → System-2 error propagation** on frame-wise MoF (`29.46% → 25.71%`) when noisy System-1 history (`25.1%` MoF) is injected unconditionally (motivating confidence-gated history injection).
+> **Controlled Exposure-Bias Ablation (Why Row 3 Dropped & Row 4 Won):** Generating System-1 history in-sample on training videos created a **19.8 pp exposure-bias gap** (`Train Causal TCN MoF = 48.40%` in-sample vs. `28.64%` 5-fold video-grouped OOF), teaching Row 3 to over-trust noisy histories (`MoF: 29.46% → 25.71%`, `alpha_vlm = 0.15`). Replacing in-sample histories with **5-fold video-grouped OOF Causal TCN predictions + 30% scheduled-sampling history dropout** (zero GT fallback) recovered **`+3.23 pp` MoF (`25.71% → 28.94%`)**, set new overall highs across **Macro-F1 (`24.23%`)**, **Edit Score (`31.76`)**, **Segmental F1@25 (`18.56`, +2.83 over Vanilla LoRA)**, and **Calibrated Val NLL (`1.858`)**, and lifted validation-learned fusion weight `alpha_vlm` **2.67× (`0.15 → 0.40`)**.
 
 **Calibrated Entropy-Gated Streaming Pareto Sweep (`vlm_mode=lora`, `N=6` test videos, `432` clips, `100.0%` JSON validity):**
 

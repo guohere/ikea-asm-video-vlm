@@ -1,0 +1,28 @@
+{
+  "model_id": "Qwen/Qwen3-VL-4B-Instruct",
+  "lora_r": 8,
+  "lora_alpha": 16,
+  "target_modules": [
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "o_proj",
+    "linear_fc1",
+    "linear_fc2"
+  ],
+  "trainable_params": 8339456,
+  "total_params": 4446155264,
+  "trainable_pct": 0.1876,
+  "train_clips": 320,
+  "val_clips": 53,
+  "occlusion_aug_prob": 0.25,
+  "history_conditioning": true,
+  "history_dropout_prob": 0.3,
+  "oof_system1_history_only": true,
+  "decision_token_weight": 10.0,
+  "action_name_token_weight": 3.0,
+  "adapt_vision_projector": true,
+  "train_loss": 0.6562,
+  "eval_loss": 0.3098,
+  "output_dir": "outputs/lora_adapter_hw_oof"
+}
